@@ -93,11 +93,14 @@ you scroll and type:
 The editor draws each character in its own 8×8 attribute cell, so the
 patch recolours the ink per cell once per frame: it recognizes the
 characters on the ULA screen by CRC fingerprints of their glyph bitmaps
-(the editor font of the bundled NextZXOS), parses rows that start with a
-line number (plus wrapped continuations), and rewrites only attribute
-cells that carry the editor's own colour. Program output during `RUN`,
-the menus and the cursor stay untouched; if a future NextZXOS changes the
-editor font, the effect gracefully degrades to no colouring.
+(the editor font of the bundled NextZXOS) and rewrites only attribute
+cells that carry the editor's own colour. A row is only treated as
+listing when the BASIC program in memory (`PROG`/`VARS` system
+variables) really contains a line with that number matching the row's
+text — so colouring appears **only on the coding screen**: error
+reports (`0 OK, 0:1`), echoed input, program output during `RUN`, the
+menus and the cursor all stay untouched. If a future NextZXOS changes
+the editor font, the effect gracefully degrades to no colouring.
 
 Enabled by `ZESARUX_NEXTBASIC_HIGHLIGHT=1` (the launcher and the flake
 runner set it).

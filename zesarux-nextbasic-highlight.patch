@@ -22,9 +22,13 @@ How it works
     colour without changing machine behaviour. Once per frame the patch
     reads the ULA screen (RAM 5), recognizes each cell by a CRC32
     fingerprint of its 8-byte bitmap (matching the editor font of the
-    NextZXOS release bundled with ZEsarUX), parses rows that start with a
-    BASIC line number (plus their wrapped continuations) and rewrites the
-    attribute cells. Only cells whose attribute is the editor's own 38h
+    NextZXOS release bundled with ZEsarUX), and rewrites the attribute
+    cells of listing rows. A row only counts as a listing row if the
+    BASIC program in memory (via the PROG/VARS system variables) really
+    contains a line with that number whose text matches what the row
+    shows - so error reports like "0 OK, 0:1", echoed input and program
+    output are never coloured, only the actual listing (plus its wrapped
+    continuation rows). Only cells whose attribute is the editor's own 38h
     (or a colour set by this patch) are ever touched; unrecognized glyphs
     and non-listing rows simply stay black.
 
@@ -54,10 +58,10 @@ Verified
     program output during RUN, untouched menus and cursor.
 
 diff --git a/src/machines/tbblue.c b/src/machines/tbblue.c
-index 3b41ad3..885bd28 100644
+index 3b41ad3..1011a00 100644
 --- a/src/machines/tbblue.c
 +++ b/src/machines/tbblue.c
-@@ -8917,4 +8917,316 @@ void tbblue_dac_mix(void)
+@@ -8917,4 +8917,456 @@ void tbblue_dac_mix(void)
      v /=2;
      audio_valor_enviar_sonido_derecho=v;
  
@@ -226,6 +230,137 @@ index 3b41ad3..885bd28 100644
 +    return best;
 +}
 +
++//Reads BASIC memory through the standard 128K mapping (RAM 5, RAM 2, and
++//whatever page 7FFDh has at C000h) - where the sysvars and program live
++static z80_byte nbhl_mem_peek(z80_int addr)
++{
++    int block;
++    if (addr<0x4000) return 0;
++    else if (addr<0x8000) block=10+((addr>>13)&1);
++    else if (addr<0xC000) block=4+((addr>>13)&1);
++    else block=((puerto_32765&7)<<1)+((addr>>13)&1);
++    return tbblue_ram_memory_pages[block][addr&8191];
++}
++
++static z80_int nbhl_peek16(z80_int addr)
++{
++    return nbhl_mem_peek(addr) | (nbhl_mem_peek(addr+1)<<8);
++}
++
++#define NBHL_SYSVAR_VARS 0x5C4B
++#define NBHL_SYSVAR_PROG 0x5C53
++
++//Tokens A5h..FFh, for rendering program lines from memory
++#define NBHL_TOKEN_BASE 0xA5
++#define NBHL_TOKEN_REM  0xEA
++static const char *nbhl_token_names[]={
++    "RND","INKEY$","PI","FN","POINT","SCREEN$","ATTR","AT","TAB","VAL$",
++    "CODE","VAL","LEN","SIN","COS","TAN","ASN","ACS","ATN","LN","EXP",
++    "INT","SQR","SGN","ABS","PEEK","IN","USR","STR$","CHR$","NOT","BIN",
++    "OR","AND","<=",">=","<>","LINE","THEN","TO","STEP","DEF FN","CAT",
++    "FORMAT","MOVE","ERASE","OPEN #","CLOSE #","MERGE","VERIFY","BEEP",
++    "CIRCLE","INK","PAPER","FLASH","BRIGHT","INVERSE","OVER","OUT",
++    "LPRINT","LLIST","STOP","READ","DATA","RESTORE","NEW","BORDER",
++    "CONTINUE","DIM","REM","FOR","GO TO","GO SUB","INPUT","LOAD","LIST",
++    "LET","PAUSE","NEXT","POKE","PRINT","PLOT","RUN","SAVE","RANDOMIZE",
++    "IF","CLS","DRAW","CLEAR","RETURN","COPY"
++};
++
++//Renders BASIC line `number` from the program in memory (PROG..VARS) the
++//way the editor displays it, with ALL spaces removed so the comparison is
++//immune to listing spacing conventions. Returns the length, -1 if the
++//line does not exist, and sets *truncated if outmax was hit
++static int nbhl_render_line(int number,char *out,int outmax,int *truncated)
++{
++    z80_int prog=nbhl_peek16(NBHL_SYSVAR_PROG);
++    z80_int vars=nbhl_peek16(NBHL_SYSVAR_VARS);
++    *truncated=0;
++    if (prog<0x4000 || vars<=prog || vars-prog>42000) return -1;
++
++    z80_int p=prog;
++    int guard=0;
++    while (p+4<=vars && guard++<10000) {
++        int num=(nbhl_mem_peek(p)<<8)|nbhl_mem_peek(p+1);
++        int len=nbhl_peek16(p+2);
++        if (num>9999 || len==0 || len>8192) return -1; //corrupt: give up
++        if (num!=number) { p +=4+len; continue; }
++
++        int outlen=0;
++        char digits[8];
++        sprintf(digits,"%d",number);
++        int d;
++        for (d=0;digits[d];d++) out[outlen++]=digits[d];
++
++        z80_int q=p+4;
++        z80_int end=p+4+len;
++        int in_string=0,in_rem=0;
++        while (q<end) {
++            z80_byte b=nbhl_mem_peek(q);
++            q++;
++            if (b==0x0D) break;
++            if (outlen>=outmax-12) { *truncated=1; break; }
++            if (!in_string && !in_rem && b==0x0E) { q +=5; continue; }
++            if (!in_rem && b=='"') in_string=!in_string;
++            if (!in_string && !in_rem && b>=0xA3) {
++                const char *kw=(b==0xA3 ? "SPECTRUM" : b==0xA4 ? "PLAY"
++                                : nbhl_token_names[b-NBHL_TOKEN_BASE]);
++                int k;
++                for (k=0;kw[k];k++) {
++                    if (kw[k]!=' ') out[outlen++]=kw[k];
++                }
++                if (b==NBHL_TOKEN_REM) in_rem=1;
++            }
++            else if (b!=' ') out[outlen++]=(char)b;
++        }
++        return outlen;
++    }
++    return -1;
++}
++
++//Verifies that a screen row really shows BASIC line `number` of the
++//program in memory: its space-stripped text must be a prefix of the
++//line's space-stripped listing. Unrecognized glyphs (blocks, UDGs, the
++//cursor...) act as one-character wildcards, and one extra wildcard is
++//tolerated for the inserted cursor cell
++static int nbhl_row_is_line(const char *text,int number)
++{
++    char rendered[96];
++    int truncated;
++    int rlen=nbhl_render_line(number,rendered,sizeof(rendered),&truncated);
++    if (rlen<0) return 0;
++
++    char row[33];
++    int rl=0;
++    int i;
++    for (i=0;i<32;i++) {
++        if (text[i]!=' ') row[rl++]=text[i];
++    }
++
++    int attempt;
++    for (attempt=0;attempt<2;attempt++) {
++        int fail=0;
++        int skipped=0;
++        int r=0;
++        int k;
++        for (k=0;k<rl;k++) {
++            char c=row[k];
++            if (attempt==1 && !skipped && c==1) { skipped=1; continue; } //cursor cell
++            if (r>=rlen) {
++                if (!truncated) fail=1;
++                break;
++            }
++            //program bytes without a fixed ASCII glyph (UDGs, blocks,
++            //pound, copyright, control codes) match any screen character
++            unsigned char e=rendered[r];
++            int any=(c==1 || e>=0x7F || e<0x20 || e==0x60);
++            if (!any && c!=(char)e) { fail=1; break; }
++            r++;
++        }
++        if (!fail) return 1;
++    }
++    return 0;
++}
++
 +//Persistent parser state across wrapped rows
 +static int nbhl_in_string=0;
 +static int nbhl_in_rem=0;
@@ -345,9 +480,18 @@ index 3b41ad3..885bd28 100644
 +        if (recognized) {
 +            int j=0;
 +            while (j<8 && text[j]==' ') j++;
++            int number=0;
 +            int digits=0;
-+            while (j<8 && text[j]>='0' && text[j]<='9') { j++; digits++; }
-+            if (digits>0 && digits<=4 && text[j]==' ') is_listing_row=1;
++            while (j<8 && text[j]>='0' && text[j]<='9') {
++                number=number*10+(text[j]-'0');
++                j++;
++                digits++;
++            }
++            //a row is a listing row only if the program in memory really
++            //has this line and the row shows its text - reports like
++            //"0 OK, 0:1" and program output never pass this
++            if (digits>0 && digits<=4 && text[j]==' ' &&
++                nbhl_row_is_line(text,number)) is_listing_row=1;
 +            if (prev_can_continue) is_listing_row=1;
 +        }
 +
