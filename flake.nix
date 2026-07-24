@@ -167,6 +167,7 @@
           ];
           shellHook = ''
             echo "ZX Spectrum Next dev shell"
+            echo "  nix run .#menu                kiosk program-picker menu"
             echo "  nix run .#spectrum            boot NextZXOS (menu)"
             echo "  nix run .#spectrum -- NAME    boot straight into programs/NAME.bas"
           '';
