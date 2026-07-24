@@ -75,11 +75,13 @@
         };
 
         # `nix run` / `nix run .#spectrum [-- program]` — boots NextZXOS with the
-        # repo's programs available as host .bas files. Works on WSL2 (WSLg).
+        # repo's programs available as host .bas files. Renders in the terminal
+        # itself by default; SPECTRUM_VO= (empty) opens a window (WSLg on WSL2)
         spectrum = pkgs.writeShellApplication {
           name = "spectrum";
           runtimeInputs = [ zesarux-next ];
           text = ''
+            export SPECTRUM_VO="''${SPECTRUM_VO-curses}"
             data="''${XDG_DATA_HOME:-$HOME/.local/share}/zx-spectrum-next"
             mkdir -p "$data/programs"
 
