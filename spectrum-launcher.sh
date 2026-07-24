@@ -37,12 +37,18 @@ fi
 ZOPTS=( --machine tbblue --enable-mmc --enable-divmmc-ports
         --mmc-file "$MMC"
         --fullscreen --disablefooter --nowelcomemessage --quickexit
+        --nosplash --disable-all-first-aid           # no popups of any kind
         --hidemousepointer                           # no mouse cursor over the emulator
         --stats-disable-check-updates                # no "new version" popup
         --stats-disable-check-yesterday-users
         --stats-send-already-asked                   # no first-run statistics question
         --tbblue-autoconfigure-sd-already-asked
         --def-f-function F10 ExitEmulator )          # F10 quits, like Fuse
+
+# SPECTRUM_VO=curses renders inside the terminal instead of a window
+if [ -n "${SPECTRUM_VO:-}" ]; then
+  ZOPTS+=( --vo "$SPECTRUM_VO" )
+fi
 
 mkdir -p "$PROGRAMS"
 export ZESARUX_NEXTBASIC_DIR="$PROGRAMS"

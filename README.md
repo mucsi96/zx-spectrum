@@ -70,8 +70,10 @@ zesarux --machine tbblue --enable-mmc --enable-divmmc-ports --mmc-file tbblue.mm
 Optional: `ZESARUX_NEXTBASIC_AUTOLOAD=name` boots straight into
 `<dir>/name.bas` — the handler serves a synthetic `autoexec.bas` that LOADs
 the program with an autostart line, so it RUNs unattended (this is how the
-launcher starts programs). `ZESARUX_NEXTBASIC_AUTOLOAD=-` suppresses any
-real autoexec and boots to the NextZXOS menu.
+launcher starts programs). When the program finishes, the handler steers
+the NextZXOS menu back into NextBASIC automatically, so you land in the
+editor with the listing — same after `NEW` or BREAK.
+`ZESARUX_NEXTBASIC_AUTOLOAD=-` suppresses any real autoexec.
 
 The bundled `tbblue.mmc` NextZXOS SD image ships with the ZEsarUX sources,
 so no extra downloads are needed.
@@ -109,8 +111,8 @@ runner set it).
 
 - `SAVE ""` cannot re-save: the NextBASIC ROM rejects an empty filename
   with *Invalid file name* before the DOS layer is reached. Use `SAVE "@"`.
-- `NEW` returns to the NextZXOS main menu (pick *NextBASIC* to continue).
-- When an auto-loaded program ends, NextZXOS shows its menu.
+- `NEW` returns to the NextZXOS main menu (in kiosk/autoload mode the
+  patch steers the menu straight back into NextBASIC automatically).
 - `SAVE "name" LINE 10` autostart lines are not stored in the host file.
 
 ### Special characters in listings
@@ -149,6 +151,12 @@ or from a checkout: `nix develop`, then `nix run .#spectrum`. The runner
 
 First ever NextZXOS boot shows its video-mode test card once — press ENTER.
 Press **F10** to quit the emulator.
+
+`SPECTRUM_VO=curses nix run .#menu` renders the emulator as coloured text
+**inside the terminal itself** instead of opening a window (the WSLg window
+is the equivalent of the Pi console's SDL2/KMS output; WSL2 has no real
+framebuffer to take over). Terminal mode is charming and surprisingly
+usable for BASIC, but graphics become character approximations.
 
 ## Installing the Raspberry Pi kiosk over SSH (Ansible)
 

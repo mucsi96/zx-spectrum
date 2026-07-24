@@ -104,12 +104,19 @@
               export ZESARUX_NEXTBASIC_AUTOLOAD="$1"
             fi
 
+            # SPECTRUM_VO=curses renders inside the terminal instead of a window
+            extra=()
+            if [ -n "''${SPECTRUM_VO:-}" ]; then
+              extra+=(--vo "$SPECTRUM_VO")
+            fi
+
             exec zesarux --machine tbblue --enable-mmc --enable-divmmc-ports \
               --mmc-file "$data/tbblue.mmc" \
               --nowelcomemessage --quickexit --hidemousepointer \
+              --nosplash --disable-all-first-aid \
               --stats-disable-check-updates --stats-disable-check-yesterday-users \
               --stats-send-already-asked --tbblue-autoconfigure-sd-already-asked \
-              --def-f-function F10 ExitEmulator
+              --def-f-function F10 ExitEmulator "''${extra[@]}"
           '';
         };
 

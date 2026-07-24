@@ -63,8 +63,15 @@ Activation
     c:/nextzxos/autoexec.bas ("10 LOAD "<name>"") and gives the loaded
     program an autostart line, so it LOADs and RUNs unattended.
     ZESARUX_NEXTBASIC_AUTOLOAD=- serves an empty autoexec instead, which
-    suppresses any real autoexec on the SD image and boots to the NextZXOS
-    menu.
+    suppresses any real autoexec on the SD image.
+
+    In autoload mode the handler also steers the NextZXOS main menu: when
+    the program finishes (NextZXOS normally drops back to its menu), a
+    feedback loop finds the menu highlight in the attribute map, moves it
+    to NextBASIC and presses ENTER on the emulated keyboard - landing in
+    the editor with the program listing, no interaction needed. The
+    synthetic autoexec is only served for the boot sequence, so
+    re-entering NextBASIC keeps the current program.
 
     Requires the normal Spectrum core (the default); the reduced core
     (--spectrum-reduced-core) does not run these traps.
@@ -82,20 +89,8 @@ Verified
     RUN of text listings, MERGE, ERASE, SAVE "@", autoload boot, and
     untouched NextZXOS boot/Browser access.
 
-diff --git a/src/cores/core_spectrum.c b/src/cores/core_spectrum.c
-index 9e0d179..59c9fe2 100644
---- a/src/cores/core_spectrum.c
-+++ b/src/cores/core_spectrum.c
-@@ -1063,6 +1063,7 @@ void cpu_core_loop_spectrum(void)
-     if (chardetect_detect_char_enabled.v) chardetect_detect_char();
-     if (chardetect_printchar_enabled.v) chardetect_printchar();
-     if (plus3dos_traps.v) traps_plus3dos();
-+    if (nextbasic_hostdisk_traps.v && MACHINE_IS_TBBLUE) traps_nextbasic_hostdisk();
- 
- 
-     //Gestionar autoload
 diff --git a/src/storage/plus3dos_handler.c b/src/storage/plus3dos_handler.c
-index da8d4cf..a648083 100644
+index da8d4cf..0f38647 100644
 --- a/src/storage/plus3dos_handler.c
 +++ b/src/storage/plus3dos_handler.c
 @@ -35,6 +35,8 @@ PLUS3DOS handler
@@ -115,7 +110,7 @@ index da8d4cf..a648083 100644
  
  
  z80_bit plus3dos_traps={0};
-@@ -1180,3 +1183,1051 @@ ENTRY CONDITIONS
+@@ -1180,3 +1183,1167 @@ ENTRY CONDITIONS
  
  
  
@@ -189,6 +184,7 @@ index da8d4cf..a648083 100644
 +//which suppresses any real autoexec on the SD image and boots to the menu
 +static char *nbhd_autoload=NULL;
 +static int nbhd_autoload_pending=0;
++static int nbhd_autoexec_serves_left=2;
 +
 +static void nbhd_return_ok(void)
 +{
@@ -754,9 +750,13 @@ index da8d4cf..a648083 100644
 +
 +    debug_printf(VERBOSE_INFO,"NextBASIC host disk: DOS_OPEN B=%d C=%d D=%d E=%d name='%s'",reg_b,reg_c,reg_d,reg_e,name);
 +
-+    if (nbhd_autoload!=NULL) {
++    if (nbhd_autoload!=NULL && nbhd_autoexec_serves_left>0) {
 +        int l=strlen(name);
 +        if (l>=12 && nbhd_strcaseeq(&name[l-12],"autoexec.bas")) {
++            //the boot sequence opens autoexec.bas twice; after that, stop
++            //hijacking it so re-entering NextBASIC from the menu keeps the
++            //current program and simply shows its listing
++            nbhd_autoexec_serves_left--;
 +            nbhd_serve_autoexec(fnum);
 +            return;
 +        }
@@ -1083,6 +1083,108 @@ index da8d4cf..a648083 100644
 +    else nbhd_return_error(28); //File is read only
 +}
 +
++/*
++In autoload (kiosk) mode, NextZXOS drops to its main menu whenever the
++auto-loaded program finishes (or BREAK is pressed). Steer that menu straight
++to NextBASIC, so the user lands back in the editor with the listing instead:
++a small feedback loop finds the menu in the attribute map (two black-paper
++title rows with the cyan highlight bar below), pulses cursor down/up until
++NextBASIC (the third item) is highlighted, and presses ENTER. Key presses
++are asserted directly on the keyboard ports every instruction, which works
++with every video driver.
++*/
++
++#define NBHD_KEY_HOLD_INSTRUCTIONS  18000  //~2 frames
++#define NBHD_KEY_COOL_INSTRUCTIONS  36000  //~4 frames between pulses
++
++static int nbhd_key_hold=0;
++static int nbhd_key_cool=0;
++static int nbhd_key_pulses=0; //safety: give up if the menu never reacts
++static z80_byte nbhd_key_caps=0,nbhd_key_row6=0,nbhd_key_enter=0;
++
++static void nbhd_key_pulse(int caps,z80_byte row6_mask,int enter)
++{
++    nbhd_key_caps=caps;
++    nbhd_key_row6=row6_mask;
++    nbhd_key_enter=enter;
++    nbhd_key_hold=NBHD_KEY_HOLD_INSTRUCTIONS;
++    nbhd_key_pulses++;
++}
++
++//Runs every instruction: keeps the pulsed key pressed on the keyboard
++//ports (re-asserting beats the per-frame keyboard refresh of the UI)
++static void nbhd_key_tick(void)
++{
++    if (nbhd_key_hold) {
++        if (nbhd_key_caps) puerto_65278 &=(z80_byte)~1;   //CAPS SHIFT
++        if (nbhd_key_row6) puerto_61438 &=(z80_byte)~nbhd_key_row6; //6/7 row
++        if (nbhd_key_enter) puerto_49150 &=(z80_byte)~1;  //ENTER
++        nbhd_key_hold--;
++        if (!nbhd_key_hold) {
++            //release explicitly: some video drivers never refresh the ports
++            puerto_65278 |=1;
++            puerto_61438 |=0x18;
++            puerto_49150 |=1;
++            nbhd_key_cool=NBHD_KEY_COOL_INSTRUCTIONS;
++        }
++    }
++    else if (nbhd_key_cool) nbhd_key_cool--;
++}
++
++static z80_byte nbhd_screen_attr(int row,int col)
++{
++    return tbblue_ram_memory_pages[10][0x1800+row*32+col];
++}
++
++//Number of cells in the row whose attribute has the given paper colour
++static int nbhd_attr_run(int row,int paper)
++{
++    int col;
++    int count=0;
++    for (col=4;col<28;col++) {
++        if ((nbhd_screen_attr(row,col)&0x38)==(paper<<3)) count++;
++    }
++    return count;
++}
++
++static void nbhd_menu_autoenter(void)
++{
++    if ((tbblue_registers[3]&7)!=3) return;
++
++    //menu title: two consecutive rows dominated by black paper
++    int title=-1;
++    int row;
++    for (row=0;row<20;row++) {
++        if (nbhd_attr_run(row,0)>=10 && nbhd_attr_run(row+1,0)>=10) { title=row; break; }
++    }
++
++    //highlighted item: a cyan-paper bar below the title
++    int highlight=-1;
++    if (title>=0) {
++        for (row=title+2;row<title+9 && row<24;row++) {
++            if (nbhd_attr_run(row,5)>=10) { highlight=row; break; }
++        }
++    }
++
++    if (highlight<0) {
++        nbhd_key_pulses=0; //no menu on screen
++        return;
++    }
++
++    if (nbhd_key_pulses>40) return; //not reacting: stop pressing keys
++
++    int target=title+4; //title, MHz row, then Browser / Command Line / NextBASIC
++
++    debug_printf(VERBOSE_DEBUG,"NextBASIC host disk: menu title=%d highlight=%d target=%d pulses=%d",
++        title,highlight,target,nbhd_key_pulses);
++
++    if (highlight==target) nbhd_key_pulse(0,0,1);      //ENTER
++    else if (highlight<target) nbhd_key_pulse(1,0x10,0); //CAPS+6: down
++    else nbhd_key_pulse(1,0x08,0);                       //CAPS+7: up
++}
++
++static int nbhd_menu_scan_countdown=5000;
++
 +void traps_nextbasic_hostdisk(void)
 +{
 +
@@ -1098,6 +1200,15 @@ index da8d4cf..a648083 100644
 +        e=getenv("ZESARUX_NEXTBASIC_AUTOLOAD");
 +        if (e!=NULL && e[0]!=0) nbhd_autoload=strdup(e);
 +        debug_printf(VERBOSE_INFO,"NextBASIC host disk enabled on directory %s",nbhd_dir);
++    }
++
++    //kiosk mode: return from the NextZXOS menu to the NextBASIC editor
++    if (nbhd_autoload!=NULL) {
++        nbhd_key_tick();
++        if (!nbhd_key_hold && !nbhd_key_cool && --nbhd_menu_scan_countdown<=0) {
++            nbhd_menu_scan_countdown=5000;
++            nbhd_menu_autoenter();
++        }
 +    }
 +
 +    //+3DOS API jump table entries live at 0106h-0139h, every 3 bytes
@@ -1180,3 +1291,15 @@ index 6637035..476b6a2 100644
 +extern z80_bit nextbasic_hostdisk_traps;
 +
  #endif
+diff --git a/src/cores/core_spectrum.c b/src/cores/core_spectrum.c
+index 9e0d179..024e501 100644
+--- a/src/cores/core_spectrum.c
++++ b/src/cores/core_spectrum.c
+@@ -1063,6 +1063,7 @@ void cpu_core_loop_spectrum(void)
+     if (chardetect_detect_char_enabled.v) chardetect_detect_char();
+     if (chardetect_printchar_enabled.v) chardetect_printchar();
+     if (plus3dos_traps.v) traps_plus3dos();
++    if (nextbasic_hostdisk_traps.v && MACHINE_IS_TBBLUE) traps_nextbasic_hostdisk();
+ 
+ 
+     //Gestionar autoload
