@@ -99,16 +99,16 @@
             fi
 
             export ZESARUX_NEXTBASIC_DIR="$data/programs"
-            export ZESARUX_NEXTBASIC_HIGHLIGHT=1
+            export ZESARUX_NEXTBASIC_HIGHLIGHT="''${ZESARUX_NEXTBASIC_HIGHLIGHT:-1}"
             if [ $# -ge 1 ]; then
               export ZESARUX_NEXTBASIC_AUTOLOAD="$1"
             fi
 
-            # SPECTRUM_VO=curses renders inside the terminal instead of a window
+            # SPECTRUM_VO=curses renders inside the terminal instead of a
+            # window; SPECTRUM_AO picks the audio driver (sdl/pulse/null)
             extra=()
-            if [ -n "''${SPECTRUM_VO:-}" ]; then
-              extra+=(--vo "$SPECTRUM_VO")
-            fi
+            [ -n "''${SPECTRUM_VO:-}" ] && extra+=(--vo "$SPECTRUM_VO")
+            [ -n "''${SPECTRUM_AO:-}" ] && extra+=(--ao "$SPECTRUM_AO")
 
             exec zesarux --machine tbblue --enable-mmc --enable-divmmc-ports \
               --mmc-file "$data/tbblue.mmc" \

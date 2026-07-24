@@ -158,6 +158,28 @@ is the equivalent of the Pi console's SDL2/KMS output; WSL2 has no real
 framebuffer to take over). Terminal mode is charming and surprisingly
 usable for BASIC, but graphics become character approximations.
 
+### If the emulator lags or drops keypresses on WSL2
+
+The Next machine is the heaviest one ZEsarUX emulates (scanline-accurate
+"real video"); the kiosk patches add under 2% CPU on top (measured), and
+both are env-gated if you want to verify that yourself
+(`ZESARUX_NEXTBASIC_HIGHLIGHT=0`, unset `ZESARUX_NEXTBASIC_DIR`). When the
+emulator cannot hold 50 FPS, the Spectrum's keyboard scan misses short
+presses — so fix the FPS and the keys follow. Diagnose with:
+
+```bash
+SPECTRUM_DEBUG=1 nix run .#menu            # keep the footer: shows FPS + host CPU
+SPECTRUM_AO=null nix run .#menu            # audio off — WSLg PulseAudio sync is a
+                                           # common lag source; if this fixes it,
+                                           # try SPECTRUM_AO=sdl next
+SPECTRUM_FULLSCREEN=0 nix run .#menu       # windowed — WSLg fullscreen scaling is slow
+SPECTRUM_VO=curses nix run .#menu          # no window at all
+```
+
+Also make sure the WSL2 VM isn't CPU-capped (`.wslconfig` `processors=`)
+and that Windows isn't parking the emulator on an efficiency core (power
+plan / window in foreground).
+
 ## Installing the Raspberry Pi kiosk over SSH (Ansible)
 
 Flash Raspberry Pi OS Lite with SSH enabled (Imager settings), then:

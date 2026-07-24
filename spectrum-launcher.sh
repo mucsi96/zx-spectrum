@@ -36,7 +36,7 @@ fi
 
 ZOPTS=( --machine tbblue --enable-mmc --enable-divmmc-ports
         --mmc-file "$MMC"
-        --fullscreen --disablefooter --nowelcomemessage --quickexit
+        --nowelcomemessage --quickexit
         --nosplash --disable-all-first-aid           # no popups of any kind
         --hidemousepointer                           # no mouse cursor over the emulator
         --stats-disable-check-updates                # no "new version" popup
@@ -45,14 +45,20 @@ ZOPTS=( --machine tbblue --enable-mmc --enable-divmmc-ports
         --tbblue-autoconfigure-sd-already-asked
         --def-f-function F10 ExitEmulator )          # F10 quits, like Fuse
 
-# SPECTRUM_VO=curses renders inside the terminal instead of a window
-if [ -n "${SPECTRUM_VO:-}" ]; then
-  ZOPTS+=( --vo "$SPECTRUM_VO" )
-fi
+# Performance / diagnosis knobs:
+#   SPECTRUM_VO=curses      render inside the terminal instead of a window
+#   SPECTRUM_AO=<driver>    audio driver (e.g. sdl, pulse, alsa, null)
+#   SPECTRUM_FULLSCREEN=0   windowed mode (fullscreen scaling is slow on WSLg)
+#   SPECTRUM_DEBUG=1        keep the footer with the FPS / host CPU display
+[ -n "${SPECTRUM_VO:-}" ] && ZOPTS+=( --vo "$SPECTRUM_VO" )
+[ -n "${SPECTRUM_AO:-}" ] && ZOPTS+=( --ao "$SPECTRUM_AO" )
+[ "${SPECTRUM_FULLSCREEN:-1}" != 0 ] && ZOPTS+=( --fullscreen )
+[ "${SPECTRUM_DEBUG:-0}" = 0 ] && ZOPTS+=( --disablefooter )
 
 mkdir -p "$PROGRAMS"
 export ZESARUX_NEXTBASIC_DIR="$PROGRAMS"
-export ZESARUX_NEXTBASIC_HIGHLIGHT=1   # syntax colours in the NextBASIC editor
+# syntax colours in the NextBASIC editor (set to 0 to disable)
+export ZESARUX_NEXTBASIC_HIGHLIGHT="${ZESARUX_NEXTBASIC_HIGHLIGHT:-1}"
 
 # First run: take a private copy of the NextZXOS SD image, so OS-side state
 # stays per-user and a broken image is fixed by deleting ~/tbblue.mmc
