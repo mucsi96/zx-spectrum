@@ -121,11 +121,13 @@
         };
 
         # `nix run .#menu` — the kiosk program-picker menu, like on the Pi.
-        # Uses the same state directory as the `spectrum` runner.
+        # Uses the same state directory as the `spectrum` runner. Renders in
+        # the terminal itself by default; SPECTRUM_VO= (empty) opens a window
         menu = pkgs.writeShellApplication {
           name = "spectrum-menu";
           runtimeInputs = [ zesarux-next pkgs.dialog pkgs.ncurses ];
           text = ''
+            export SPECTRUM_VO="''${SPECTRUM_VO-curses}"
             data="''${XDG_DATA_HOME:-$HOME/.local/share}/zx-spectrum-next"
             mkdir -p "$data/programs"
             if [ -d programs ]; then
