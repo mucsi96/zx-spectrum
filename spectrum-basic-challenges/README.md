@@ -27,23 +27,24 @@ on purpose, so the worksheets stay peek-proof. Print it only for yourself.
 
 ## Converting to PDF
 
-With [pandoc](https://pandoc.org) (and a LaTeX engine such as `texlive`):
+With [Nix](https://nixos.org) installed, everything needed (pandoc + XeLaTeX)
+comes from the dev shell — nothing to install by hand:
 
 ```sh
-pandoc 01-print.md -o 01-print.pdf -V geometry:margin=2.2cm -V fontsize=12pt -V lang=de
+nix develop
+./make-pdf.sh                   # worksheets 01..04 -> spectrum-basic-challenges.pdf
+./make-pdf.sh --with-solutions  # same, with the answer sheet appended at the end
 ```
 
-All sheets at once:
+The script combines all worksheets into **one PDF**, each sheet starting on a
+fresh page. The solutions are left out by default so the printout stays
+peek-proof.
 
-```sh
-for f in *.md; do
-  pandoc "$f" -o "${f%.md}.pdf" -V geometry:margin=2.2cm -V fontsize=12pt -V lang=de
-done
-```
-
-Any Markdown-to-PDF route works, though — VS Code's *Markdown PDF* extension,
-Typora, or printing the GitHub rendering from the browser. The sheets use only
-plain headings, text and code blocks, so nothing fancy is required.
+Without Nix, any Markdown-to-PDF route works — pandoc installed some other
+way (`./make-pdf.sh` just needs `pandoc` and `xelatex` on the PATH), VS Code's
+*Markdown PDF* extension, Typora, or printing the GitHub rendering from the
+browser. The sheets use only plain headings, text and code blocks, so nothing
+fancy is required.
 
 ## Notes on authenticity
 
