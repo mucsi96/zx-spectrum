@@ -10,6 +10,13 @@ first boot, so you barely touch the Pi itself.
 - **Emulator:** Fuse **1.8.0**, built from source with **native SDL2**
 - **Display path:** SDL2 → KMS/DRM, no X server
 
+> **Also in this repo:** [`speccy-go/`](speccy-go/) — **Speccy-Go BASIC**, a
+> ZX-Spectrum-style BASIC environment written in Go: same look and feel as the
+> rubber-key 48K (one-keypress keywords, block graphics, colours, flashing `?`
+> on errors), but with **German messages** for the kids and, under the hood,
+> every `RUN` transpiles the BASIC program to Go, compiles and runs it.
+> No emulator, no SDL — pure Go on the framebuffer. See its own README.
+
 ---
 
 ## Why build from source instead of `apt install`?

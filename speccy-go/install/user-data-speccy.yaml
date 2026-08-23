@@ -1,0 +1,75 @@
+# ---- Speccy-Go additions for cloud-init user-data -------------------------
+#
+# Merge these keys into the user-data that Raspberry Pi Imager wrote to the
+# bootfs partition (same procedure as the Fuse setup in the repo README:
+# add each top-level key once, append to lists that already exist).
+#
+# Set USER_NAME in the script below to the username you chose in Imager.
+
+package_update: true
+packages:
+  - git
+  - alsa-utils
+
+write_files:
+  # Autostart on tty1: no exec, no loop — quitting speccy (F10) drops to a
+  # normal shell, so you are never locked out.
+  - path: /etc/speccy/bash_profile
+    permissions: '0644'
+    content: |
+      export PATH="$PATH:/usr/local/go/bin"
+      if [ "$(tty)" = "/dev/tty1" ]; then
+        speccy
+      fi
+
+  - path: /usr/local/sbin/setup-speccy.sh
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euxo pipefail
+
+      # ===== CONFIG ==========================================================
+      USER_NAME="pi"          # <<< set to the username you chose in Imager
+      GO_VER="1.24.7"
+      REPO="https://github.com/mucsi96/zx-spectrum.git"
+      # =======================================================================
+
+      HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+      exec >>/var/log/speccy-build.log 2>&1
+
+      # Go toolchain (needed at runtime too: RUN compiles the program).
+      case "$(uname -m)" in
+        aarch64) GOARCH=arm64 ;;
+        armv7l|armv6l) GOARCH=armv6l ;;
+        *) GOARCH=arm64 ;;
+      esac
+      wget -qO "/tmp/go.tgz" "https://go.dev/dl/go${GO_VER}.linux-${GOARCH}.tar.gz"
+      rm -rf /usr/local/go
+      tar -C /usr/local -xzf /tmp/go.tgz
+      rm /tmp/go.tgz
+      export PATH="$PATH:/usr/local/go/bin"
+
+      # Fetch and build Speccy-Go.
+      rm -rf /usr/local/src/zx-spectrum
+      git clone --depth 1 "$REPO" /usr/local/src/zx-spectrum
+      ( cd /usr/local/src/zx-spectrum/speccy-go && go build -o /usr/local/bin/speccy ./cmd/speccy )
+
+      # Device access + program folder + examples.
+      usermod -a -G video,input "$USER_NAME"
+      install -d -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR/Speccy/Programme"
+      for f in /usr/local/src/zx-spectrum/speccy-go/examples/*.bas; do
+        dst="$HOME_DIR/Speccy/Programme/$(basename "$f")"
+        [ -e "$dst" ] || install -m 0644 -o "$USER_NAME" -g "$USER_NAME" "$f" "$dst"
+      done
+
+      # Warm the Go build cache as the user, so the first RUN is fast.
+      su -s /bin/bash - "$USER_NAME" -c 'PATH="$PATH:/usr/local/go/bin" speccy prime' || true
+
+      # Autostart on tty1.
+      install -m 0644 -o "$USER_NAME" -g "$USER_NAME" /etc/speccy/bash_profile "$HOME_DIR/.bash_profile"
+
+      touch /var/local/speccy-setup-done
+
+runcmd:
+  - [ raspi-config, nonint, do_boot_behaviour, B2 ]   # console autologin on tty1
+  - [ /usr/local/sbin/setup-speccy.sh ]
