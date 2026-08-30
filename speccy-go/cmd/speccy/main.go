@@ -61,29 +61,25 @@ func cacheDir() string {
 
 func run() int {
 	displayKind := os.Getenv("SPECCY_DISPLAY")
-	if displayKind == "" {
-		displayKind = "fb"
-	}
-	disp, err := zx.OpenDisplay(displayKind)
+	scr := zx.NewScreen()
+	disp, input, actualKind, err := zx.OpenSession(displayKind, scr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Kein Bild:", err)
 		fmt.Fprintln(os.Stderr, "Tipp: 'speccy doctor' zeigt, was fehlt.")
+		if zx.RunningUnderWSL() {
+			fmt.Fprintln(os.Stderr, "Unter WSL2: einfach in einem Terminal starten, oder SPECCY_DISPLAY=term setzen.")
+		}
 		return 1
 	}
 	defer disp.Close()
-
-	var input zx.Source
-	if os.Getenv("SPECCY_NOINPUT") == "1" {
-		input = zx.NewScriptSource(16)
-	} else {
-		src, err := zx.OpenEvdev()
-		if err != nil {
+	if input == nil {
+		if os.Getenv("SPECCY_NOINPUT") == "1" {
+			input = zx.NewScriptSource(16)
+		} else {
 			disp.Close()
-			fmt.Fprintln(os.Stderr, "Keine Tastatur:", err)
-			fmt.Fprintln(os.Stderr, "Tipp: 'speccy doctor' zeigt, was fehlt.")
+			fmt.Fprintln(os.Stderr, "Keine Tastatur gefunden — 'speccy doctor' zeigt, was fehlt.")
 			return 1
 		}
-		input = src
 	}
 	defer input.Close()
 
@@ -95,20 +91,20 @@ func run() int {
 	sh, err := shell.New(shell.Config{
 		StoreDir: storeDir(),
 		CacheDir: cacheDir(),
+		Screen:   scr,
 		Display:  disp,
 		Input:    input,
 		Beeper:   beeper,
 		ReopenInput: func() zx.Source {
-			if os.Getenv("SPECCY_NOINPUT") == "1" {
-				return zx.NewScriptSource(16)
-			}
+			// Only the framebuffer path releases and reopens the
+			// keyboard; terminal mode keeps it (ChildRunner).
 			src, err := zx.OpenEvdev()
 			if err != nil {
 				return zx.NewScriptSource(16)
 			}
 			return src
 		},
-		ChildEnv: []string{"SPECCY_DISPLAY=" + displayKind},
+		ChildEnv: []string{"SPECCY_DISPLAY=" + actualKind},
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Start fehlgeschlagen:", err)
@@ -177,23 +173,52 @@ func doctor() int {
 		fmt.Printf("          %s", out)
 	}
 
-	// Framebuffer.
+	// Display + keyboard: either framebuffer+evdev (Pi console) or an
+	// ANSI terminal (WSL2, SSH) must work.
+	fbOK, kbOK := false, false
 	fb, err := zx.OpenFramebuffer("/dev/fb0")
-	hint := "auf der Konsole starten (nicht unter X); Benutzer in die Gruppe 'video': sudo usermod -a -G video $USER"
-	check("Bildschirm /dev/fb0", err, hint)
 	if err == nil {
-		fmt.Printf("          %s\n", fb.Info())
+		fbOK = true
+		fmt.Printf("  OK      Bildschirm /dev/fb0 (%s)\n", fb.Info())
 		fb.Close()
+	} else {
+		fmt.Printf("  INFO    kein Framebuffer: %v\n", err)
 	}
-
-	// Keyboard.
 	kb, err := zx.OpenEvdev()
-	check("Tastatur (evdev)", err, "Benutzer in die Gruppe 'input': sudo usermod -a -G input $USER; danach neu anmelden")
 	if err == nil {
+		kbOK = true
+		fmt.Printf("  OK      Tastatur (evdev)\n")
 		for _, n := range kb.DeviceNames() {
 			fmt.Printf("          %s\n", n)
 		}
 		kb.Close()
+	} else {
+		fmt.Printf("  INFO    keine evdev-Tastatur: %v\n", err)
+	}
+	termOK := zx.StdoutIsTerminal()
+	if termOK {
+		fmt.Println("  OK      ANSI-Terminal (fuer SPECCY_DISPLAY=term)")
+	} else {
+		fmt.Println("  INFO    stdout ist kein Terminal")
+	}
+	switch {
+	case fbOK && kbOK:
+		fmt.Println("  OK      Vollbild-Modus (fb) funktioniert — so wie am Fernseher")
+	case termOK:
+		fmt.Println("  OK      Terminal-Modus funktioniert — speccy startet im Terminal")
+		if fbOK && !kbOK {
+			fmt.Println("          Tipp fuer Vollbild: sudo usermod -a -G input $USER; danach neu anmelden")
+		}
+		if !fbOK && !zx.RunningUnderWSL() {
+			fmt.Println("          Tipp fuer Vollbild: auf der Konsole starten (nicht unter X/SSH);")
+			fmt.Println("          Benutzer in die Gruppe 'video': sudo usermod -a -G video $USER")
+		}
+	default:
+		rc = 1
+		fmt.Println("  FEHLER  weder Framebuffer+Tastatur noch Terminal verfuegbar")
+	}
+	if zx.RunningUnderWSL() {
+		fmt.Println("  INFO    WSL2 erkannt — Terminal-Modus ist hier der richtige Weg")
 	}
 
 	// Sound.

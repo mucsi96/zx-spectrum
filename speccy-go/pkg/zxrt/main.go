@@ -20,19 +20,31 @@ import (
 //	SPECCY_INPUT=path    scripted INPUT lines (tests)
 //	SPECCY_MUTE=1        no sound
 func Main(program func(*RT)) {
-	disp, err := zx.OpenDisplay(os.Getenv("SPECCY_DISPLAY"))
+	screen := zx.NewScreen()
+	kind := os.Getenv("SPECCY_DISPLAY")
+	disp, in, _, err := zx.OpenSession(kind, screen)
+	if err != nil && kind == "fb" {
+		// A framebuffer without a readable keyboard still runs the
+		// program (just without INKEY$/BREAK).
+		fbDev := os.Getenv("SPECCY_FB")
+		if fbDev == "" {
+			fbDev = "/dev/fb0"
+		}
+		if fb, err2 := zx.OpenFramebuffer(fbDev); err2 == nil {
+			disp, in, err = fb, nil, nil
+		}
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Anzeige:", err)
 		os.Exit(2)
 	}
 	defer disp.Close()
-
-	var in zx.Source
-	if os.Getenv("SPECCY_NOINPUT") != "1" {
-		if src, err := zx.OpenEvdev(); err == nil {
-			in = src
-			defer src.Close()
-		}
+	if os.Getenv("SPECCY_NOINPUT") == "1" && in != nil {
+		in.Close()
+		in = nil
+	}
+	if in != nil {
+		defer in.Close()
 	}
 
 	beeper := zx.NewBeeper()
@@ -46,7 +58,6 @@ func Main(program func(*RT)) {
 		vars = NewVarStore()
 	}
 
-	screen := zx.NewScreen()
 	rt := New(screen, disp, in, beeper, vars)
 
 	dumpPath := os.Getenv("SPECCY_DUMP")

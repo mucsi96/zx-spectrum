@@ -37,6 +37,10 @@ seven-year-old who reads German but no English yet.
 - No X server, no SDL, no C libraries: pure Go writing straight to
   `/dev/fb0`, keyboard straight from evdev. That keeps `go build` of a
   child program at a few seconds on a Pi 3B.
+- **Terminal mode**: without a framebuffer (WSL2, SSH into the Pi, any
+  Linux terminal) the whole environment — editor, colours, block
+  graphics, RUN — renders as ANSI in the terminal instead. `speccy`
+  picks the right mode automatically.
 
 ## How it works
 
@@ -91,8 +95,45 @@ procedure are in the [repo README](../README.md).
 speccy doctor    # checks framebuffer, keyboard, Go, sound — with hints
 ```
 
-`speccy` must run **on the console** (tty), not inside a desktop session.
-<kbd>F10</kbd> quits to the shell, exactly like the Fuse launcher.
+On the Pi's own console `speccy` runs fullscreen on the framebuffer;
+<kbd>F10</kbd> quits to the shell, exactly like the Fuse launcher. Tip
+against the screen going dark mid-game: add `consoleblank=0` to
+`/boot/firmware/cmdline.txt`.
+
+## Trying it on WSL2 (or over SSH) — terminal mode
+
+The exact same program runs inside any Linux terminal — WSL2 on Windows,
+an SSH session into the Pi, a desktop terminal:
+
+```sh
+cd zx-spectrum/speccy-go
+go test ./...        # full suite, including compiled BASIC end-to-end
+go run ./cmd/speccy  # starts in terminal mode automatically
+```
+
+Without `/dev/fb0` the display auto-selects **term mode**: the ZX screen
+becomes 34×26 truecolor terminal cells (text as real characters,
+PLOT/DRAW graphics as block characters), and the keyboard is read from
+raw stdin. RUN works exactly as on the Pi — transpile, `go build`,
+border stripes, child program, German report — the child just draws into
+the same terminal. Set `SPECCY_DISPLAY=term` or `=fb` to force a mode.
+
+Because terminals deliver characters instead of key positions, a few
+chords get substitutes in term mode:
+
+| On the Pi (fb) | In a terminal |
+|---|---|
+| `CS`+`SS` (E mode) | <kbd>Tab</kbd> |
+| `CS`+9 (graphics mode) | <kbd>Ctrl</kbd>+<kbd>G</kbd> |
+| BREAK (`CS`+Space) | <kbd>Esc</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> |
+| F10 (quit) | <kbd>F10</kbd> or <kbd>Ctrl</kbd>+<kbd>Q</kbd> |
+| — | <kbd>Ctrl</kbd>+<kbd>L</kbd> repaints the screen |
+
+Everything else is just typed: letters give keywords in K mode as usual
+(`p` at the start of a line still types `PRINT`), symbols like `"` `+`
+`<` work directly, arrows/Backspace map to the ZX chords. `INKEY$` games
+work with tapped keys (a terminal cannot report keys being held). BEEP
+is silent where there is no ALSA (WSL2), with correct timing.
 
 ## The keyboard (put your rubber-key stickers on!)
 
@@ -225,11 +266,17 @@ go vet ./...
 
 Everything runs headless too (`SPECCY_DISPLAY=headless`,
 `SPECCY_NOINPUT=1`), which is how the tests drive the full pipeline,
-including the shell editor with simulated rubber-key presses.
+including the shell editor with simulated rubber-key presses, the
+framebuffer pixel packing against a fake framebuffer, the evdev parser
+against synthetic events, and a complete terminal-mode session (raw
+bytes in, ANSI out, compiled RUN through the stdin-forwarding pipe).
+The kernel constants and struct offsets used by the framebuffer, evdev
+and termios code are verified against the Linux headers.
 
-Useful environment variables: `SPECCY_HOME` (program folder, default
-`~/Speccy`), `SPECCY_FB` (framebuffer device), `SPECCY_SCALE` (integer
-zoom), `SPECCY_KEYBOARD` (force an input device), `SPECCY_MUTE=1`.
+Useful environment variables: `SPECCY_DISPLAY` (`fb`/`term`/`headless`,
+default auto), `SPECCY_HOME` (program folder, default `~/Speccy`),
+`SPECCY_FB` (framebuffer device), `SPECCY_SCALE` (integer zoom),
+`SPECCY_KEYBOARD` (force an input device), `SPECCY_MUTE=1`.
 
 Package map: `pkg/zx` screen/font/keyboard/framebuffer · `pkg/basic`
 lexer/parser/const-eval · `pkg/gogen` transpiler · `pkg/zxrt` runtime for

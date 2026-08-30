@@ -22,9 +22,12 @@ import (
 type Config struct {
 	StoreDir string // ~/Speccy
 	CacheDir string // ~/.cache/speccy-go
-	Display  zx.Display
-	Input    zx.Source
-	Beeper   *zx.Beeper
+	// Screen is the screen the Display renders (terminal mode needs to
+	// share it); nil creates a fresh one.
+	Screen  *zx.Screen
+	Display zx.Display
+	Input   zx.Source
+	Beeper  *zx.Beeper
 	// ReopenInput is called after a child program ran (the shell hands
 	// the keyboard to the child and takes it back afterwards).
 	ReopenInput func() zx.Source
@@ -69,7 +72,10 @@ func New(cfg Config) (*Shell, error) {
 	if err := os.MkdirAll(cfg.CacheDir, 0o755); err != nil {
 		return nil, err
 	}
-	scr := zx.NewScreen()
+	scr := cfg.Screen
+	if scr == nil {
+		scr = zx.NewScreen()
+	}
 	sh := &Shell{
 		cfg:        cfg,
 		scr:        scr,
@@ -862,8 +868,6 @@ func (sh *Shell) runCompiled(direct []basic.Stmt, startLine int, clearVars, runC
 		return
 	}
 
-	// Hand keyboard and screen to the child.
-	sh.in.Close()
 	env := append(os.Environ(),
 		"SPECCY_DUMP="+sh.dumpPath,
 		"SPECCY_VARS="+sh.varsPath,
@@ -878,11 +882,20 @@ func (sh *Shell) runCompiled(direct []basic.Stmt, startLine int, clearVars, runC
 	env = append(env, sh.cfg.ChildEnv...)
 	cmd := exec.Command(bin)
 	cmd.Env = env
-	runErr := cmd.Run()
 
-	// Take everything back.
-	if sh.cfg.ReopenInput != nil {
-		sh.in = sh.cfg.ReopenInput()
+	var runErr error
+	if cr, ok := sh.in.(zx.ChildRunner); ok {
+		// Terminal mode: the input source keeps the tty and forwards
+		// keystrokes to the child through a pipe.
+		runErr = cr.RunChild(cmd)
+	} else {
+		// Framebuffer mode: release the keyboard grab for the child,
+		// take it back afterwards.
+		sh.in.Close()
+		runErr = cmd.Run()
+		if sh.cfg.ReopenInput != nil {
+			sh.in = sh.cfg.ReopenInput()
+		}
 	}
 	sh.rt.In = sh.in
 	sh.rt.LoadDump(sh.dumpPath)
