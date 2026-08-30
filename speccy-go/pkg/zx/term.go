@@ -487,7 +487,11 @@ func (t *TermIO) render() {
 		}
 		t.prev[i] = c
 		row, col := i/termCols, i%termCols
-		if i != lastPos+1 {
+		// Reposition unless the previous write left the cursor exactly
+		// here. Linear adjacency is not enough: crossing a grid row
+		// boundary needs an explicit move, otherwise the frame smears
+		// as one long wrapped line on wide terminals.
+		if i != lastPos+1 || col == 0 {
 			sb = append(sb, fmt.Sprintf("\x1b[%d;%dH", row+1, col+1)...)
 		}
 		if !colorSet || c.fg != lastFg || c.bg != lastBg {
