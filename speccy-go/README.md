@@ -111,6 +111,9 @@ go test ./...        # full suite, including compiled BASIC end-to-end
 go run ./cmd/speccy  # starts in terminal mode automatically
 ```
 
+(With Nix: `nix develop` provides Go and aplay, matching the other dev
+shells in this repo.)
+
 Without `/dev/fb0` the display auto-selects **term mode**: the ZX screen
 becomes 34×26 truecolor terminal cells (text as real characters,
 PLOT/DRAW graphics as block characters), and the keyboard is read from
