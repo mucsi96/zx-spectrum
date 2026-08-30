@@ -66,6 +66,17 @@ func TestTerminalModeEndToEnd(t *testing.T) {
 		Screen:   scr,
 		Display:  tio,
 		Input:    tio.Source(),
+		// Wired exactly like cmd/speccy: on WSL there is no evdev, so
+		// this returns a dead source. Terminal mode must never call it
+		// (ChildRunner keeps the keyboard) — if it does, every key
+		// after the first RUN goes nowhere and this test times out.
+		ReopenInput: func() zx.Source {
+			src, err := zx.OpenEvdev()
+			if err != nil {
+				return zx.NewScriptSource(16)
+			}
+			return src
+		},
 		ChildEnv: []string{
 			"SPECCY_DISPLAY=term",
 			"SPECCY_MUTE=1",
@@ -95,6 +106,11 @@ func TestTerminalModeEndToEnd(t *testing.T) {
 	inW.WriteString("r\r")
 	waitOutput("RUN-Report", "0 OK,")
 
+	// The keyboard must still be alive after the run: typing another
+	// line has to reach the editor and show up in the listing.
+	inW.WriteString(`20 p"noch da"` + "\r")
+	waitOutput("Zeile 20 im Listing", "noch da")
+
 	// Ctrl+Q leaves the shell; afterwards its state is safe to read.
 	inW.WriteString("\x11")
 	select {
@@ -105,9 +121,11 @@ func TestTerminalModeEndToEnd(t *testing.T) {
 	if l := sh.store.Get(10); l == nil || l.Src != `PRINT "hallo terminal"` {
 		t.Fatalf("Zeile 10: %+v", l)
 	}
-	// The report was seen in the output above; by now the quit keypress
-	// has cleared it (any key clears the report line, like the original).
-	if got := strings.TrimRight(sh.scr.TextLine(0), " "); got != "hallo terminal" {
+	if l := sh.store.Get(20); l == nil || l.Src != `PRINT "noch da"` {
+		t.Fatalf("Zeile 20: %+v", l)
+	}
+	// Storing line 20 redrew the auto-listing over the run's output.
+	if got := strings.TrimRight(sh.scr.TextLine(0), " "); got != `  10 PRINT "hallo terminal"` {
 		t.Fatalf("Bildschirm: %q", got)
 	}
 }

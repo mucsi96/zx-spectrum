@@ -88,7 +88,13 @@ func newTermIO(scr *Screen, in, out *os.File, useTermios bool) (*TermIO, error) 
 	if useTermios {
 		t.enterRaw() // best effort: fails silently on a pipe stdin
 	}
-	t.out.WriteString("\x1b[?1049h\x1b[2J\x1b[?25l")
+	// Only the session that owns the real tty (raw mode succeeded)
+	// switches to the alternate screen and hides the cursor. A child
+	// program reading the forwarding pipe just paints cells on top of
+	// the parent's picture — no screen switch, no cursor games.
+	if t.haveRaw {
+		t.out.WriteString("\x1b[?1049h\x1b[2J\x1b[?25l")
+	}
 	t.force = true
 	go t.readLoop()
 	go t.parseLoop()
@@ -388,6 +394,13 @@ func (s termSource) Events() <-chan Event { return s.t.events }
 func (s termSource) Matrix() *Matrix      { return &s.t.matrix }
 func (s termSource) Close()               {} // terminal lifetime is owned by the Display facet
 
+// RunChild delegates to the TermIO so the shell's ChildRunner check
+// succeeds on the Source facet — this is what keeps the keyboard alive
+// across RUN in terminal mode.
+func (s termSource) RunChild(cmd *exec.Cmd) error { return s.t.RunChild(cmd) }
+
+var _ ChildRunner = termSource{}
+
 // Source returns the keyboard side of the terminal.
 func (t *TermIO) Source() Source { return termSource{t} }
 
@@ -444,7 +457,9 @@ func (t *TermIO) Close() {
 		return
 	}
 	t.closed = true
-	t.out.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
+	if t.haveRaw {
+		t.out.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
+	}
 	t.restoreTermios()
 }
 
