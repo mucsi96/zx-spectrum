@@ -1,12 +1,13 @@
 {
-  description = "Dev shell for speccy-go: ZX Spectrum BASIC in Go";
+  description = "Dev shell for speccy-go: ZX Spectrum BASIC in Go, German, for kids";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      forAllSystems = f:
+        nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
       devShells = forAllSystems (pkgs: {
@@ -14,9 +15,10 @@
           packages = with pkgs; [
             go
             gotools
+            gopls
             gnumake
             git
-            alsa-utils   # aplay, needed for BEEP
+            alsa-utils   # aplay, needed for BEEP (optional off the Pi)
           ];
 
           # Keep Go build cache inside the project so it survives shell exits
@@ -27,7 +29,7 @@
             export PS1="(speccy-go) $PS1"
             cat <<'EOF'
 
-              speccy-go development shell
+              speccy-go development shell — $(go version)
 
               Next commands:
 
@@ -35,16 +37,19 @@
                 go test ./...         # full test suite (headless, end-to-end)
                 go vet ./...          # static checks
                 go run ./cmd/speccy doctor   # check fb/keyboard/go/sound
-                go run ./cmd/speccy          # start the Spectrum (console/tty only)
+                go run ./cmd/speccy          # start the Spectrum
 
               Notes:
                 - Tests are headless (SPECCY_DISPLAY=headless) and need no hardware.
-                - Running the real speccy needs a tty + /dev/fb0 (e.g. a Pi console),
-                  not a desktop terminal.
+                - In a desktop terminal / WSL2 / SSH speccy runs in terminal mode
+                  automatically (SPECCY_DISPLAY=term). Fullscreen framebuffer mode
+                  is for the Pi console. F10 or Ctrl+Q quits.
 
             EOF
           '';
         };
       });
+
+      formatter = forAllSystems (pkgs: pkgs.nixpkgs-fmt);
     };
 }
