@@ -73,7 +73,7 @@ write_files:
     permissions: '0644'
     content: |
       if [ "$(tty)" = "/dev/tty1" ]; then
-        ~/spectrum-launcher.sh
+        spectrum-launcher
       fi
 
   - path: /usr/local/sbin/setup-fuse.sh
@@ -193,6 +193,42 @@ the tape is re-inserted and `LOAD ""` sees your saved programs.
 First-time check: the tape starts empty, so do `SAVE "test"`, then Media → Tape → Write to `~/tape.tzx`,
 reboot, and `LOAD ""` — it should come back. Keep "Confirm actions" enabled (default) so a stray reset
 doesn't silently discard the in-memory tape.
+
+### Program menu, and sending programs to this repo
+
+[`spectrum-launcher`](spectrum-launcher) is the menu shown on the TV. It lists the programs in
+`~/tapes`, shows the selected listing, and starts it in Fuse. Pressing **S** saves that listing as
+`programs/NAME.bas`, commits it and pushes it to this repo. Without a connection the commit waits, and
+goes out with the next send or the next start of the menu. Sending a name again replaces the file; the
+older versions stay in the git history.
+
+> This repo is public if you leave it so on GitHub: everything sent, including names typed into a
+> program, can then be read by anyone.
+
+Set it up on the Pi, as the kiosk user. `SAVE` only fills `~/tapes` when Fuse was built with
+[`fuse-savehook.patch`](fuse-savehook.patch).
+
+```bash
+sudo apt install git cargo
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519   # skip if you already have a key
+cat ~/.ssh/id_ed25519.pub                          # GitHub: repo > Settings > Deploy keys, allow write access
+git clone git@github.com:mucsi96/zx-spectrum.git ~/zx-spectrum
+cd ~/zx-spectrum/spectrum-launcher
+cargo build --release
+sudo install target/release/spectrum-launcher /usr/local/bin/
+```
+
+Then make `~/.bash_profile` start `spectrum-launcher` (see Step 2) and reboot.
+
+To run what was sent, on any computer with Rust and Fuse:
+
+```bash
+git pull
+cargo run --release --manifest-path spectrum-launcher/Cargo.toml -- run programs/ratespiel.bas
+```
+
+`spectrum-launcher --help` lists the other commands and settings. In listings, block graphics appear as
+Unicode blocks, user-defined graphics as `\a`..`\u`, and colour codes as `\{n}`.
 
 ---
 
