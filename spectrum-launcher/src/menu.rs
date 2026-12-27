@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Margin};
 use ratatui::style::{Color, Style, Stylize};
@@ -14,8 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::share::{Repo, Sent, program_name};
+use crate::outbox::{Outbox, Outcome, Program};
 use crate::stripes::{self, Stripes};
+use crate::{basic, program_name, settings, tape};
 
 enum Item {
     New,
@@ -29,7 +30,7 @@ enum Item {
 
 struct Menu {
     tapes: PathBuf,
-    repo: Arc<Repo>,
+    outbox: Arc<Outbox>,
     items: Vec<Item>,
     list: ListState,
     status: String,
@@ -37,11 +38,11 @@ struct Menu {
     results: (Sender<String>, Receiver<String>),
 }
 
-pub fn run(tapes: PathBuf, repo: PathBuf) -> Result<()> {
+pub fn run(tapes: PathBuf) -> Result<()> {
     std::fs::create_dir_all(&tapes)?;
     let mut menu = Menu {
+        outbox: Arc::new(Outbox::new(tapes.join(".outbox"), settings::load)),
         tapes,
-        repo: Arc::new(Repo::new(repo)),
         items: Vec::new(),
         list: ListState::default().with_selected(Some(0)),
         status: String::new(),
@@ -51,14 +52,53 @@ pub fn run(tapes: PathBuf, repo: PathBuf) -> Result<()> {
     menu.reload()?;
 
     // Deliver anything that was sent while offline.
-    let repo = menu.repo.clone();
-    std::thread::spawn(move || repo.push());
+    let (outbox, results) = (menu.outbox.clone(), menu.results.0.clone());
+    std::thread::spawn(move || {
+        let status = report(None, &outbox.deliver());
+        if !status.is_empty() {
+            let _ = results.send(status);
+        }
+    });
 
     let mut terminal = ratatui::init();
     stripes::set_console_palette()?;
     let result = menu.show(&mut terminal);
     ratatui::restore();
     result
+}
+
+/// Reads a tape into what is sent of it.
+fn read_program(name: &str, path: &Path) -> Result<Program> {
+    let bytes = tape::read_program(&crate::read(path)?)?;
+    Ok(Program {
+        name: name.into(),
+        listing: basic::to_text(&bytes)?,
+        tape: tape::self_starting(name, &bytes).context("cannot make its tape")?,
+    })
+}
+
+/// Says what happened to the program just sent. Others that were waiting are
+/// only mentioned when refused, because they will not be tried again.
+fn report(sent: Option<&str>, outcomes: &[(String, Outcome)]) -> String {
+    let sentences: Vec<String> = outcomes
+        .iter()
+        .filter(|(name, outcome)| {
+            Some(name.as_str()) == sent || matches!(outcome, Outcome::Refused(_))
+        })
+        .map(|(name, outcome)| match outcome {
+            Outcome::Sent => format!("{name} was sent!"),
+            Outcome::Refused(reason) => format!("Could not send {name}: {reason}."),
+            Outcome::NoConnection => format!("No connection. {name} will be sent later."),
+            Outcome::TokenNotAccepted => {
+                "The Spectrum is not connected to Program Tracker. Ask a grown-up.".into()
+            }
+            Outcome::NotSetUp(reason) => format!("Cannot send yet. Ask a grown-up: {reason}."),
+            Outcome::ServerProblem(status) => {
+                format!("Program Tracker has a problem ({status}). {name} will be sent later.")
+            }
+        })
+        .collect();
+    sentences.join(" ")
 }
 
 impl Menu {
@@ -139,27 +179,27 @@ impl Menu {
     }
 
     fn send(&mut self) {
-        let Item::Program { name, listing, .. } = self.selected() else {
+        let Item::Program { name, path, .. } = self.selected() else {
             self.status = "Choose one of your programs first.".into();
             return;
         };
         if self.sending {
             return;
         }
-        let (name, listing) = match listing {
-            Ok(listing) => (name.clone(), listing.clone()),
+        let name = name.clone();
+        let program = match read_program(&name, path) {
+            Ok(program) => program,
             Err(error) => {
-                self.status = format!("Cannot send {name}: {error}");
+                self.status = format!("Cannot send {name}: {error:#}");
                 return;
             }
         };
         self.status = format!("Sending {name} ...");
         self.sending = true;
-        let (repo, results) = (self.repo.clone(), self.results.0.clone());
+        let (outbox, results) = (self.outbox.clone(), self.results.0.clone());
         std::thread::spawn(move || {
-            let _ = results.send(match repo.send(&name, &listing) {
-                Ok(Sent::Now) => format!("{name} was sent!"),
-                Ok(Sent::Later) => format!("No connection. {name} will be sent later."),
+            let _ = results.send(match outbox.send(&program) {
+                Ok(outcomes) => report(Some(&name), &outcomes),
                 Err(error) => format!("Could not send {name}: {error:#}"),
             });
         });

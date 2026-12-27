@@ -2,7 +2,8 @@
 
 mod basic;
 mod menu;
-mod share;
+mod outbox;
+mod settings;
 mod stripes;
 mod tape;
 
@@ -19,19 +20,18 @@ Usage:
   spectrum-launcher tap FILE.bas OUT.tap convert a listing for any emulator
 
 Environment:
-  SPECTRUM_TAPES  saved programs           (default: ~/tapes)
-  SPECTRUM_REPO   clone that gets programs (default: ~/zx-spectrum)
-  FUSE            emulator to start        (default: fuse)";
+  SPECTRUM_TAPES  saved programs    (default: ~/tapes)
+  FUSE            emulator to start (default: fuse)
+
+Where the menu sends programs, from the environment or else from ~/.env:
+  PROGRAM_TRACKER_HOST   host name of Program Tracker, such as programs.example.com
+  PROGRAM_TRACKER_TOKEN  device token from Program Tracker's Settings > Devices";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        [] => {
-            let tapes = path_setting("SPECTRUM_TAPES", "tapes")?;
-            let repo = path_setting("SPECTRUM_REPO", "zx-spectrum")?;
-            menu::run(tapes, repo)
-        }
+        [] => menu::run(tapes_folder()?),
         ["run", file] => run(Path::new(file)),
         ["list", file] => {
             print!("{}", listing(Path::new(file))?);
@@ -49,12 +49,12 @@ fn main() -> Result<()> {
     }
 }
 
-fn path_setting(variable: &str, default: &str) -> Result<PathBuf> {
-    match std::env::var_os(variable) {
+fn tapes_folder() -> Result<PathBuf> {
+    match std::env::var_os("SPECTRUM_TAPES") {
         Some(path) => Ok(path.into()),
         None => {
             let home = std::env::var_os("HOME").context("HOME is not set")?;
-            Ok(Path::new(&home).join(default))
+            Ok(Path::new(&home).join("tapes"))
         }
     }
 }
@@ -67,6 +67,11 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))
 }
 
+/// The name of a tape or listing: its file name without the extension.
+fn program_name(path: &Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// The text listing of the program on a tape.
 fn listing(tape: &Path) -> Result<String> {
     basic::to_text(&tape::read_program(&read(tape)?)?)
@@ -75,7 +80,7 @@ fn listing(tape: &Path) -> Result<String> {
 fn bas_to_tap(path: &Path) -> Result<Vec<u8>> {
     let text = String::from_utf8(read(path)?).context("the listing is not UTF-8 text")?;
     let program = basic::from_text(&text).with_context(|| path.display().to_string())?;
-    tape::write_tap(&share::program_name(path), &program.bytes, program.first_line)
+    tape::write_tap(&program_name(path), &program.bytes, program.first_line)
 }
 
 fn run(path: &Path) -> Result<()> {

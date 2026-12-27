@@ -85,6 +85,12 @@ pub fn write_tap(name: &str, program: &[u8], start_line: u16) -> Result<Vec<u8>>
     Ok(tap)
 }
 
+/// Builds a .tap file that runs a saved program from its first line once loaded.
+pub fn self_starting(name: &str, program: &[u8]) -> Result<Vec<u8>> {
+    let first_line = program.first_chunk().map_or(0, |number| u16::from_be_bytes(*number));
+    write_tap(name, program, first_line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +114,11 @@ mod tests {
         assert_eq!(tap.len(), 21 + 2 + PROGRAM.len() + 2);
         assert_eq!(read_program(&tap).unwrap(), PROGRAM);
         assert_eq!(read_program(&as_tzx(&tap)).unwrap(), PROGRAM);
+    }
+
+    #[test]
+    fn starts_a_saved_program_from_its_first_line() {
+        assert_eq!(self_starting("x", PROGRAM).unwrap(), write_tap("x", PROGRAM, 10).unwrap());
     }
 
     #[test]
