@@ -73,7 +73,7 @@ write_files:
     permissions: '0644'
     content: |
       if [ "$(tty)" = "/dev/tty1" ]; then
-        ~/spectrum-launcher.sh
+        spectrum-launcher
       fi
 
   - path: /usr/local/sbin/setup-fuse.sh
@@ -193,6 +193,52 @@ the tape is re-inserted and `LOAD ""` sees your saved programs.
 First-time check: the tape starts empty, so do `SAVE "test"`, then Media → Tape → Write to `~/tape.tzx`,
 reboot, and `LOAD ""` — it should come back. Keep "Confirm actions" enabled (default) so a stray reset
 doesn't silently discard the in-memory tape.
+
+### Program menu, and sending programs to Program Tracker
+
+[`spectrum-launcher`](spectrum-launcher) is the menu shown on the TV. It lists the programs in
+`~/tapes`, shows the selected listing, and starts it in Fuse. Pressing **S** sends that program to
+[Program Tracker](https://github.com/mucsi96/program-tracker): its listing, and a tape that starts by
+itself. Without a connection the program waits in `~/tapes/.outbox`, and goes out with the next send or
+the next start of the menu. Sending a name again adds a version there.
+
+Set it up on the Pi, as the kiosk user. `SAVE` only fills `~/tapes` when Fuse was built with
+[`fuse-savehook.patch`](fuse-savehook.patch).
+
+```bash
+sudo apt install git cargo    # brings gcc, which the build needs too
+git clone https://github.com/mucsi96/zx-spectrum.git ~/zx-spectrum
+cd ~/zx-spectrum/spectrum-launcher
+cargo build --release
+sudo install target/release/spectrum-launcher /usr/local/bin/
+```
+
+Then make `~/.bash_profile` start `spectrum-launcher` (see Step 2) and reboot.
+
+To send programs, create a token in Program Tracker under **Settings > Devices** and put it in `~/.env`,
+outside the clone, so it can't be committed to this public repo:
+
+```bash
+install -m 600 .env.example ~/.env    # if you already have a ~/.env, add the two lines to it instead
+nano ~/.env
+```
+
+```bash
+PROGRAM_TRACKER_HOST=programs.example.com    # host name only; the connection is always HTTPS
+PROGRAM_TRACKER_TOKEN=paste-the-device-token-here
+```
+
+Variables already set in the environment win. The menu reads the file for every send, so a change needs no
+restart. Without it, the menu still lists and starts programs, and sent ones wait in the outbox.
+
+To run a listing on any computer with Rust and Fuse:
+
+```bash
+cargo run --release --manifest-path spectrum-launcher/Cargo.toml -- run programs/06-ratespiel.bas
+```
+
+`spectrum-launcher --help` lists the other commands and settings. In listings, block graphics appear as
+Unicode blocks, user-defined graphics as `\a`..`\u`, and colour codes as `\{n}`.
 
 ---
 
