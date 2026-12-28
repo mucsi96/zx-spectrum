@@ -202,9 +202,12 @@ doesn't silently discard the in-memory tape.
 and its screenshot when there is one. Without a connection the program waits in `~/tapes/.outbox`, and goes
 out with the next send or the next start of the menu. Sending a name again adds a version there.
 
-The screenshot is the last screen before Fuse was closed. It belongs to the program saved last since Fuse
-was started, or else to the opened one, and is kept as `NAME.png` next to its tape. To get a better one,
-open the program, let it run, close Fuse and send it again.
+The screenshot is the screen when the program last stopped, or when Fuse was closed while it was still
+running. Listing or editing afterwards doesn't change it, and the report, such as `0 OK, 40:1`, isn't in it.
+A program gets the screen only if the code that ran is exactly the code saved under its name, no matter
+whether it was saved before or after the run. Saving changed code without running it removes the old
+screenshot. It is kept as `NAME.png` next to the tape. To get a better one, open the program, let it run,
+close Fuse while it shows something good, and send it again.
 
 Set it up on the Pi, as the kiosk user. `SAVE` only fills `~/tapes`, and screenshots only appear, when Fuse
 was built with [`fuse-savehook.patch`](fuse-savehook.patch) (see below).

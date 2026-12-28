@@ -1,13 +1,15 @@
-//! Keeps the last screen of Fuse as the screenshot of a program: NAME.png next
-//! to its tape. Programs work without one, so callers can ignore every failure.
+//! Keeps the screen of a program's last run as its screenshot: NAME.png next to
+//! its tape. Programs work without one, so callers can ignore every failure.
 
 use std::collections::BTreeMap;
 use std::io::Result;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-/// Where the patched Fuse writes its screen when it is closed.
-const LAST_SCREEN: &str = ".last-screen.png";
+use crate::basic;
+
+/// Where the patched Fuse writes every run of a BASIC program: the program as
+/// NUMBER.bin and its screen as NUMBER.png, numbered in the order they stopped.
+const RUNS: &str = ".runs";
 
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The type and checksum of the last chunk, which is always empty.
@@ -15,116 +17,100 @@ const PNG_END: &[u8] = b"IEND\xaeB`\x82";
 /// Program Tracker refuses a program with a bigger one.
 const MAX_SIZE: usize = 200 * 1024;
 
-/// When each tape was written.
-type Tapes = BTreeMap<PathBuf, SystemTime>;
+/// The listing on each tape, or `None` without a readable BASIC program.
+///
+/// Code is compared as listings, because running a program can change its bytes:
+/// the ROM stores the arguments of a `DEF FN` inside the line.
+type Tapes = BTreeMap<PathBuf, Option<String>>;
 
 /// The time from starting Fuse until it is closed.
 pub struct Session {
     folder: PathBuf,
-    opened: Option<PathBuf>,
     before: Tapes,
 }
 
 impl Session {
-    /// Call it before starting Fuse with the opened tape, if any.
-    pub fn start(folder: &Path, opened: Option<&Path>) -> Result<Self> {
-        // An older one would be taken for this session's if Fuse writes none.
-        let _ = std::fs::remove_file(folder.join(LAST_SCREEN));
-        Ok(Self {
-            folder: folder.into(),
-            opened: opened.map(Into::into),
-            before: written(folder)?,
-        })
+    /// Call it before starting Fuse.
+    pub fn start(folder: &Path) -> Result<Self> {
+        // Runs left over from a power cut would be taken for this session's.
+        let runs = folder.join(RUNS);
+        if runs.exists() {
+            std::fs::remove_dir_all(&runs)?;
+        }
+        std::fs::create_dir(&runs)?;
+        Ok(Self { folder: folder.into(), before: listings(folder)? })
     }
 
-    /// Gives the last screen to the program it belongs to.
+    /// Gives every program the screen of the last run of exactly its saved code.
+    /// One saved with other code that did not run loses its old screenshot.
     pub fn finish(self) -> Result<()> {
-        let last_screen = self.folder.join(LAST_SCREEN);
-        match choose(&self.before, &written(&self.folder)?, self.opened.as_deref()) {
-            Some(tape) => std::fs::rename(last_screen, tape.with_extension("png")),
-            None => std::fs::remove_file(last_screen),
+        let runs = self.folder.join(RUNS);
+        let screens = last_screens(&runs)?;
+        for (tape, code) in listings(&self.folder)? {
+            let screenshot = tape.with_extension("png");
+            let is_changed = self.before.get(&tape).unwrap_or(&None) != &code;
+            // One program's failure must not cost the others their screenshot.
+            let _ = match code.and_then(|code| screens.get(&code)) {
+                Some(screen) => std::fs::write(screenshot, screen),
+                None if is_changed => std::fs::remove_file(screenshot),
+                None => Ok(()),
+            };
         }
+        std::fs::remove_dir_all(runs)
     }
 }
 
 /// The screenshot to send with the program on this tape. A damaged or too big
 /// one is left out, because the server would refuse the program because of it.
 pub fn of(tape: &Path) -> Option<Vec<u8>> {
-    let png = std::fs::read(tape.with_extension("png")).ok()?;
+    read_png(&tape.with_extension("png"))
+}
+
+fn read_png(path: &Path) -> Option<Vec<u8>> {
+    let png = std::fs::read(path).ok()?;
     let is_whole = png.starts_with(PNG_START) && png.ends_with(PNG_END);
     (is_whole && png.len() <= MAX_SIZE).then_some(png)
 }
 
-fn written(folder: &Path) -> Result<Tapes> {
-    crate::tapes(folder)?
-        .into_iter()
-        .map(|tape| {
-            let time = tape.metadata()?.modified()?;
-            Ok((tape, time))
-        })
-        .collect()
+fn listings(folder: &Path) -> Result<Tapes> {
+    let tapes = crate::tapes(folder)?;
+    Ok(tapes.into_iter().map(|tape| (tape.clone(), crate::listing(&tape).ok())).collect())
 }
 
-/// The tape saved last between `before` and `after`, or else the opened one.
-///
-/// Compares the tapes with each other, not with the clock: the Pi has none of
-/// its own, so while it is offline older tapes can seem to be from the future.
-fn choose<'a>(before: &Tapes, after: &'a Tapes, opened: Option<&'a Path>) -> Option<&'a Path> {
-    after
+/// The screen of the last run of each program, by its listing.
+fn last_screens(runs: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut programs: Vec<PathBuf> = std::fs::read_dir(runs)?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "bin"))
+        .collect();
+    programs.sort();
+    // A later run of the same code replaces the earlier one.
+    Ok(programs
         .iter()
-        .filter(|(tape, time)| before.get(*tape) != Some(*time))
-        .max_by_key(|(_, time)| *time)
-        .map(|(tape, _)| tape.as_path())
-        .or(opened)
+        .filter_map(|program| {
+            let code = basic::to_text(&std::fs::read(program).ok()?).ok()?;
+            Some((code, read_png(&program.with_extension("png"))?))
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
+    use crate::tape;
 
-    fn tapes(tapes: &[(&str, u64)]) -> Tapes {
-        let time = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-        tapes.iter().map(|(name, seconds)| (name.into(), time(*seconds))).collect()
+    const CODE: &str = "10 PRINT 1\n";
+    const CHANGED: &str = "10 PRINT 2\n";
+
+    fn png(content: &[u8]) -> Vec<u8> {
+        [PNG_START, content, PNG_END].concat()
     }
 
-    #[test]
-    fn chooses_the_program_saved_last() {
-        let before = tapes(&[("alt.tzx", 10), ("spiel.tzx", 20)]);
-        for (after, opened, expected) in [
-            // New, saved again, and several in one session.
-            (tapes(&[("alt.tzx", 10), ("spiel.tzx", 20), ("neu.tzx", 30)]), None, "neu.tzx"),
-            (tapes(&[("alt.tzx", 30), ("spiel.tzx", 20)]), None, "alt.tzx"),
-            (tapes(&[("a.tzx", 31), ("alt.tzx", 32), ("spiel.tzx", 30)]), None, "alt.tzx"),
-            // Saved under another name than the opened one.
-            (
-                tapes(&[("alt.tzx", 10), ("spiel.tzx", 20), ("neu.tzx", 30)]),
-                Some("spiel.tzx"),
-                "neu.tzx",
-            ),
-            // The clock is behind the older tapes.
-            (tapes(&[("alt.tzx", 10), ("spiel.tzx", 20), ("neu.tzx", 5)]), None, "neu.tzx"),
-        ] {
-            let chosen = choose(&before, &after, opened.map(Path::new));
-            assert_eq!(chosen, Some(Path::new(expected)));
-        }
+    fn bytes(listing: &str) -> Vec<u8> {
+        basic::from_text(listing).unwrap().bytes
     }
 
-    #[test]
-    fn chooses_the_opened_program_when_none_was_saved() {
-        let unchanged = tapes(&[("alt.tzx", 10), ("spiel.tzx", 20)]);
-        let opened = Some(Path::new("alt.tzx"));
-        assert_eq!(choose(&unchanged, &unchanged, opened), opened);
-    }
-
-    #[test]
-    fn chooses_no_program_when_none_was_opened_or_saved() {
-        let unchanged = tapes(&[("alt.tzx", 10)]);
-        assert_eq!(choose(&unchanged, &unchanged, None), None);
-    }
-
-    /// An empty folder with one tape, `spiel.v2.tzx`.
+    /// An empty tapes folder, and what Fuse does in it.
     struct Folder(PathBuf);
 
     impl Folder {
@@ -133,22 +119,44 @@ mod tests {
                 std::env::temp_dir().join(format!("spectrum-{test}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir(&folder).unwrap();
-            std::fs::write(folder.join("spiel.v2.tzx"), "tape").unwrap();
             Self(folder)
         }
 
-        fn tape(&self) -> PathBuf {
-            self.0.join("spiel.v2.tzx")
+        fn tape(&self, name: &str) -> PathBuf {
+            self.0.join(format!("{name}.tzx"))
         }
 
-        /// Opens the tape, or nothing, and closes Fuse, which writes this screen.
-        fn session(&self, opened: Option<&Path>, screen: Option<&[u8]>) {
-            let session = Session::start(&self.0, opened).unwrap();
-            if let Some(screen) = screen {
-                std::fs::write(self.0.join(LAST_SCREEN), screen).unwrap();
-            }
-            let _ = session.finish();
-            assert!(!self.0.join(LAST_SCREEN).exists());
+        fn save(&self, name: &str, listing: &str) {
+            let tape = tape::write_tap(name, &bytes(listing), 10).unwrap();
+            std::fs::write(self.tape(name), tape).unwrap();
+        }
+
+        /// A tape with a screenshot from an earlier session.
+        fn save_with_screen(&self, name: &str, listing: &str, screen: &str) {
+            self.save(name, listing);
+            std::fs::write(self.tape(name).with_extension("png"), png(screen.as_bytes())).unwrap();
+        }
+
+        fn run_bytes(&self, number: u32, program: &[u8], screen: &[u8]) {
+            let run = self.0.join(RUNS).join(format!("{number:06}"));
+            std::fs::write(run.with_extension("bin"), program).unwrap();
+            std::fs::write(run.with_extension("png"), screen).unwrap();
+        }
+
+        fn run(&self, number: u32, listing: &str, screen: &str) {
+            self.run_bytes(number, &bytes(listing), &png(screen.as_bytes()));
+        }
+
+        fn session(&self, in_fuse: impl FnOnce()) {
+            let session = Session::start(&self.0).unwrap();
+            in_fuse();
+            session.finish().unwrap();
+            assert!(!self.0.join(RUNS).exists());
+        }
+
+        fn has_screen(&self, name: &str, expected: Option<&str>) {
+            let expected = expected.map(|screen| png(screen.as_bytes()));
+            assert_eq!(of(&self.tape(name)), expected, "{name}");
         }
     }
 
@@ -158,28 +166,105 @@ mod tests {
         }
     }
 
-    fn png(content: &[u8]) -> Vec<u8> {
-        [PNG_START, content, PNG_END].concat()
+    #[test]
+    fn an_opened_program_gets_the_screen_of_its_last_run() {
+        let folder = Folder::new("opened");
+        folder.save_with_screen("spiel.v2", CODE, "old");
+        folder.save_with_screen("anderes", CHANGED, "other");
+        folder.session(|| {
+            folder.run(1, CODE, "first");
+            folder.run(2, CODE, "last");
+        });
+        folder.has_screen("spiel.v2", Some("last"));
+        folder.has_screen("anderes", Some("other"));
+        assert!(folder.0.join("spiel.v2.png").exists());
     }
 
     #[test]
-    fn keeps_the_last_screen_of_the_opened_program() {
-        let folder = Folder::new("screen");
-        folder.session(Some(&folder.tape()), Some(&png(b"1")));
-        assert_eq!(of(&folder.tape()), Some(png(b"1")));
-        assert!(folder.0.join("spiel.v2.png").exists());
+    fn saving_and_running_can_happen_in_either_order() {
+        let folder = Folder::new("order");
+        folder.session(|| {
+            folder.save("vorher", CODE);
+            folder.run(1, CODE, "saved, then run");
+            folder.run(2, CHANGED, "run, then saved");
+            folder.save("nachher", CHANGED);
+        });
+        folder.has_screen("vorher", Some("saved, then run"));
+        folder.has_screen("nachher", Some("run, then saved"));
+    }
 
-        // Neither a session without a program nor a Fuse that writes no screen changes it.
-        folder.session(None, Some(&png(b"2")));
-        std::fs::write(folder.0.join(LAST_SCREEN), png(b"left over")).unwrap();
-        folder.session(Some(&folder.tape()), None);
-        assert_eq!(of(&folder.tape()), Some(png(b"1")));
+    #[test]
+    fn code_changed_after_the_run_and_saved_has_no_screenshot_until_it_runs() {
+        let folder = Folder::new("changed");
+        folder.save_with_screen("spiel", CODE, "old");
+        folder.session(|| {
+            folder.run(1, CODE, "old code");
+            folder.save("spiel", CHANGED);
+        });
+        folder.has_screen("spiel", None);
+
+        folder.session(|| folder.run(1, CHANGED, "new code"));
+        folder.has_screen("spiel", Some("new code"));
+    }
+
+    #[test]
+    fn code_never_saved_leaves_every_screenshot_as_it_is() {
+        let folder = Folder::new("unsaved");
+        folder.save_with_screen("spiel", CODE, "old");
+        folder.session(|| folder.run(1, CHANGED, "never saved"));
+        folder.has_screen("spiel", Some("old"));
+    }
+
+    #[test]
+    fn a_session_without_a_run_keeps_the_screenshot_of_unchanged_code() {
+        let folder = Folder::new("no-run");
+        folder.save_with_screen("spiel", CODE, "old");
+        folder.session(|| {});
+        folder.session(|| folder.save("spiel", CODE));
+        folder.has_screen("spiel", Some("old"));
+    }
+
+    #[test]
+    fn runs_left_over_from_a_power_cut_are_ignored() {
+        let folder = Folder::new("power-cut");
+        folder.save("spiel", CODE);
+        let _ = Session::start(&folder.0).unwrap();
+        folder.run(1, CODE, "left over");
+        folder.session(|| {});
+        folder.has_screen("spiel", None);
+    }
+
+    #[test]
+    fn arguments_stored_by_a_run_are_no_change() {
+        let folder = Folder::new("def-fn");
+        let listing = "10 DEF FN a(x)=x*2\n20 PRINT FN a(3)\n";
+        folder.save("doppelt", listing);
+        let mut program = bytes(listing);
+        // The value of x, after the 0x0e that follows its name.
+        let value = program.iter().position(|b| *b == 0x0e).unwrap() + 1;
+        program[value..value + 5].copy_from_slice(&[0, 0, 3, 0, 0]);
+        folder.session(|| folder.run_bytes(1, &program, &png(b"6")));
+        folder.has_screen("doppelt", Some("6"));
+    }
+
+    #[test]
+    fn a_damaged_run_is_ignored() {
+        let folder = Folder::new("damaged-run");
+        folder.save("spiel", CODE);
+        folder.session(|| {
+            folder.run(1, CODE, "whole");
+            folder.run_bytes(2, &bytes(CODE), PNG_START);
+            folder.run_bytes(3, &bytes(CODE)[..5], &png(b"half a program"));
+        });
+        folder.has_screen("spiel", Some("whole"));
     }
 
     #[test]
     fn leaves_out_a_screenshot_the_server_would_refuse() {
         let folder = Folder::new("refused-screen");
-        assert_eq!(of(&folder.tape()), None);
+        folder.save("spiel", CODE);
+        let tape = folder.tape("spiel");
+        assert_eq!(of(&tape), None);
 
         let biggest = MAX_SIZE - PNG_START.len() - PNG_END.len();
         let whole = png(b"screen");
@@ -190,8 +275,8 @@ mod tests {
             (b"text".to_vec(), false),
             (Vec::new(), false),
         ] {
-            std::fs::write(folder.tape().with_extension("png"), file).unwrap();
-            assert_eq!(of(&folder.tape()).is_some(), is_sent);
+            std::fs::write(tape.with_extension("png"), file).unwrap();
+            assert_eq!(of(&tape).is_some(), is_sent);
         }
     }
 }

@@ -1,18 +1,21 @@
-Fuse ZX Spectrum emulator - per-name tape autosave and last screen
-==================================================================
+Fuse ZX Spectrum emulator - per-name tape autosave and screens of runs
+======================================================================
 
 What it does
     Makes SAVE "name" write a standalone tape file to $FUSE_SAVE_DIR/name.tzx
     (one program per file), written atomically (temp file + rename) so a power
     loss mid-save cannot corrupt an existing file. LOAD is unaffected.
-    When Fuse is closed, writes its last screen to
-    $FUSE_SAVE_DIR/.last-screen.png, without Fuse's own menus and dialogs. This
-    needs libpng; without it, or if writing fails, Fuse just closes.
+    When a BASIC program stops, or is still running when Fuse is closed, writes
+    the program to $FUSE_SAVE_DIR/.runs/NUMBER.bin (the bytes that SAVE writes,
+    without variables) and the screen, before the report is printed, to
+    NUMBER.png. Direct commands such as LIST write nothing. This needs libpng
+    and an existing .runs folder; without them, or if writing fails, Fuse just
+    goes on. Works in 48K BASIC with the original ROM.
     Inert unless the environment variable FUSE_SAVE_DIR is set.
 
 Target
-    Fuse source tree, files: fuse.c (function main) and tape.c (function
-    tape_save_trap).
+    Fuse source tree, files: fuse.c (function main), fuse.h, spectrum.c
+    (function spectrum_frame) and tape.c (function tape_save_trap).
     Applies to Fuse 1.9.0 and 1.8.0.
 
 How to apply (from inside the unpacked Fuse source directory)
@@ -39,53 +42,140 @@ Runtime
 --------------------------------------------------------------------------
 --- fuse.c
 +++ fuse.c
-@@ -173,6 +173,35 @@
+@@ -173,6 +173,92 @@
  
  static int fuse_end(void);
  
-+/* Last screen on exit: write it to $FUSE_SAVE_DIR/.last-screen.png. The write
-+   goes to a temp file first and is renamed into place, so nobody ever finds
-+   half a picture. */
++/* Runs of BASIC programs: when a program stops, or is still running when Fuse
++   is closed, write the program and its screen to $FUSE_SAVE_DIR/.runs/, as
++   NUMBER.bin and NUMBER.png. */
++
++/* The ROM waits here for the next frame when a command or a program has
++   stopped, before it prints the report. It is also where the command returns
++   to, so it is on the machine stack exactly while one is running. */
++#define MAIN_4 0x1303
++
++static libspectrum_word
++read_word( libspectrum_word address )
++{
++  return readbyte_internal( address ) |
++         readbyte_internal( address + 1 ) << 8;
++}
++
++/* Was the current, or else the last, statement in a program line? After a
++   direct command such as LIST, the line number in PPC is 0xfffe. */
++static int
++in_program( void )
++{
++  return trap_check_rom( CHECK_48K_ROM ) && read_word( 0x5c45 ) < 0x4000;
++}
++
++static int
++command_running( void )
++{
++  libspectrum_dword address, ramtop = read_word( 0x5cb2 );
++
++  for( address = z80.sp.w; address < ramtop; address++ )
++    if( read_word( address ) == MAIN_4 ) return 1;
++
++  return 0;
++}
++
++static int
++write_program( const char *path )
++{
++  libspectrum_dword address, vars = read_word( 0x5c4b );
++  int error;
++  FILE *f = fopen( path, "wb" );
++
++  if( !f ) return 1;
++
++  for( address = read_word( 0x5c53 ); address < vars; address++ )
++    putc( readbyte_internal( address ), f );
++
++  error = ferror( f );
++  return fclose( f ) || error;
++}
++
 +static void
-+write_last_screen( void )
++write_run( void )
 +{
 +#ifdef USE_LIBPNG
++  static int number = 0;
 +  const char *dir = getenv( "FUSE_SAVE_DIR" );
-+  char path[ 4096 ], tmp[ 4096 ];
++  char path[ 4096 ];
 +  int ui_initialised = display_ui_initialised;
 +
 +  if( !dir ) return;
 +
-+  snprintf( path, sizeof( path ), "%s/.last-screen.png", dir );
-+  snprintf( tmp,  sizeof( tmp  ), "%s/.last-screen.png.tmp", dir );
++  number++;
++  snprintf( path, sizeof( path ), "%s/.runs/%06d.bin", dir, number );
++  if( write_program( path ) ) return;
 +
-+  /* Closing the "Exit Fuse?" dialog cleared the record of the screen that
-+     screenshot_write() reads. Drawing the frame again fills it. */
++  /* The last frame lacks what was printed behind the beam, and closing the
++     "Exit Fuse?" dialog clears the record of the screen that
++     screenshot_write() reads. Drawing the frame again completes both. */
 +  display_frame();
 +
-+  /* Without a UI, errors only go to stderr. A dialog would keep Fuse open
-+     until somebody presses a key. */
++  /* Without a UI, errors only go to stderr. A dialog would stop Fuse until
++     somebody presses a key. */
 +  display_ui_initialised = 0;
-+  if( screenshot_write( tmp, SCALER_NORMAL ) == 0 ) rename( tmp, path );
-+  else remove( tmp );
++  snprintf( path, sizeof( path ), "%s/.runs/%06d.png", dir, number );
++  screenshot_write( path, SCALER_NORMAL );
 +  display_ui_initialised = ui_initialised;
 +#endif				/* #ifdef USE_LIBPNG */
++}
++
++void
++fuse_basic_frame( void )
++{
++  if( z80.halted && z80.pc.w == MAIN_4 && in_program() ) write_run();
 +}
 +
  #ifdef UI_WIN32
  int fuse_main(int argc, char **argv)
  #else
-@@ -204,6 +233,7 @@
+@@ -204,6 +290,7 @@
        z80_do_opcodes();
        event_do_events();
      }
-+    write_last_screen();
++    if( in_program() && command_running() ) write_run();
      r = debugger_get_exit_code();
    }
  
+--- fuse.h
++++ fuse.h
+@@ -42,6 +42,9 @@
+ int fuse_main(int argc, char **argv);
+ #endif
+ 
++void fuse_basic_frame( void );		/* Keeps the screen of a BASIC program
++					   that stopped in this frame */
++
+ void fuse_abort( void ) GCC_NORETURN;	/* Emergency shutdown */
+ 
+ extern libspectrum_creator *fuse_creator; /* Creator information for file
+--- spectrum.c
++++ spectrum.c
+@@ -29,6 +29,7 @@
+ #include "debugger/debugger.h"
+ #include "display.h"
+ #include "event.h"
++#include "fuse.h"
+ #include "keyboard.h"
+ #include "infrastructure/startup_manager.h"
+ #include "loader.h"
+@@ -156,6 +157,7 @@
+   if( sound_enabled ) sound_frame();
+ 
+   if( display_frame() ) return 1;
++  fuse_basic_frame();
+   if( profile_active ) profile_frame( frame_length );
+   printer_frame();
+ 
 --- tape.c
 +++ tape.c
-@@ -573,6 +573,11 @@
+@@ -583,6 +583,11 @@
  
    int i;
  
@@ -97,7 +187,7 @@ Runtime
    /* Do nothing if tape traps aren't active */
    if( !settings_current.tape_traps || tape_recording ||
        rzx_playback || rzx_recording )
-@@ -581,6 +586,13 @@
+@@ -591,6 +596,13 @@
    /* Check we're in the right ROM */
    if( !trap_check_rom( CHECK_TAPE_ROM ) ) return 3;
  
@@ -111,7 +201,7 @@ Runtime
    block = libspectrum_tape_block_alloc( LIBSPECTRUM_TAPE_BLOCK_ROM );
    
    /* The +2 here is for the flag and parity bytes */
-@@ -611,6 +623,32 @@
+@@ -621,6 +633,32 @@
    tape_modified = 1;
    ui_tape_browser_update( UI_TAPE_BROWSER_NEW_BLOCK, block );
  
