@@ -163,12 +163,12 @@ impl Menu {
     ) -> Result<std::io::Result<()>> {
         let mut fuse = crate::fuse();
         fuse.args(["--full-screen", "--no-statusbar"])
-            // Tells the patched Fuse where SAVE "name" and its last screen go.
+            // Tells the patched Fuse where SAVE "name" and the screens of runs go.
             .env("FUSE_SAVE_DIR", &self.tapes);
         if let Some(tape) = tape {
             fuse.arg("--tape").arg(tape);
         }
-        let session = screenshot::Session::start(&self.tapes, tape);
+        let session = screenshot::Session::start(&self.tapes);
         ratatui::restore();
         let status = fuse.status();
         // Without a screenshot, the program can still be started and sent.
