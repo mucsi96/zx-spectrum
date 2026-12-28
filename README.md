@@ -7,7 +7,7 @@ first boot, so you barely touch the Pi itself.
 - **Hardware:** Raspberry Pi 3B
 - **OS:** Raspberry Pi OS **Lite**, Debian 13 **Trixie** (image dated 24 Nov 2025 or newer — these ship cloud-init)
 - **Imager:** Raspberry Pi **Imager 2.0.6+** (older Imager can't customise Trixie)
-- **Emulator:** Fuse **1.8.0**, built from source with **native SDL2**
+- **Emulator:** Fuse **1.9.0**, built from source with **native SDL2**
 - **Display path:** SDL2 → KMS/DRM, no X server
 
 ---
@@ -18,7 +18,7 @@ The packaged Fuse on Trixie is **1.6.0**, built against the **SDL 1.2** API, whi
 is provided by the **sdl12-compat** shim (SDL 1.2 on top of SDL2). Its OpenGL-scaling path
 does **not** work headless under `kmsdrm` — you get a **black screen, no error**.
 
-Fuse **1.8.0** is the first release with native **SDL 2**, so it talks to SDL2's `kmsdrm`
+Fuse has native **SDL 2** since 1.8.0, so it talks to SDL2's `kmsdrm`
 backend directly, auto-selects the correct display device, and just works. Hence the source build.
 
 ---
@@ -83,7 +83,7 @@ write_files:
       set -euxo pipefail
 
       # ===== CONFIG — the only lines you normally touch ==========================
-      FUSE_VER="1.8.0"        # pin a version ("1.8.0", "1.9.0", ...) or "auto" for newest
+      FUSE_VER="1.9.0"        # pin a version (1.9.0 or newer) or "auto" for newest
       LIBSPEC_VER="1.6.0"     # libspectrum version to build ("1.6.0", ...) or "auto"
       USER_NAME="pi"          # <<< set to the username you chose in Imager
       # ===========================================================================
@@ -111,7 +111,7 @@ write_files:
       # Fuse with native SDL2
       wget -O "fuse-${FUSE_VER}.tar.gz" "https://sourceforge.net/projects/fuse-emulator/files/fuse/${FUSE_VER}/fuse-${FUSE_VER}.tar.gz/download"
       tar xf "fuse-${FUSE_VER}.tar.gz"
-      ( cd "fuse-${FUSE_VER}" && ./configure --without-gtk --with-sdl2 && make -j"$(nproc)" && make install && ldconfig )
+      ( cd "fuse-${FUSE_VER}" && ./configure --without-gtk --with-sdl && make -j"$(nproc)" && make install && ldconfig )
 
       # Install the autostart into the user's home, owned by them
       install -m 0644 -o "$USER_NAME" -g "$USER_NAME" /etc/fuse/bash_profile "${HOME_DIR}/.bash_profile"
@@ -134,7 +134,7 @@ in Imager.
 
 **CONFIG block** (top of `setup-fuse.sh`):
 
-- `FUSE_VER` / `LIBSPEC_VER` — pin exact versions (default `1.8.0` / `1.6.0`), or set either to `auto`
+- `FUSE_VER` / `LIBSPEC_VER` — pin exact versions (default `1.9.0` / `1.6.0`), or set either to `auto`
   to build the newest source tarball from SourceForge. There is **no fallback**: if `auto` can't
   resolve a version (or you pin one that doesn't exist), the build fails loudly in the log rather than
   silently using something else. libspectrum is **always built from source** to the chosen version, so
@@ -237,20 +237,25 @@ restart. Without it, the menu still lists and starts programs, and sent ones wai
 
 #### Fuse with the patch
 
-Build it from a fresh copy of the source that Step 2 downloaded, and keep the installed Fuse to be able to
-go back. The packages of Step 2 are enough.
+Build it from a fresh copy of the source, and keep the installed Fuse to be able to go back. The packages and
+the libspectrum of Step 2 are enough.
 
 ```bash
 sudo cp -n /usr/local/bin/fuse /usr/local/bin/fuse.before
 mkdir -p ~/fuse-build && cd ~/fuse-build
-tar xf /usr/local/src/fuse-1.8.0.tar.gz && cd fuse-1.8.0
+wget -O fuse-1.9.0.tar.gz "https://sourceforge.net/projects/fuse-emulator/files/fuse/1.9.0/fuse-1.9.0.tar.gz/download"
+echo "34618c419e215e16ae4584f227e899e4e55be1ddb90fb03380c910ac16cab38a  fuse-1.9.0.tar.gz" | sha256sum -c
+tar xf fuse-1.9.0.tar.gz && cd fuse-1.9.0
 patch -p0 < ~/zx-spectrum/fuse-savehook.patch
-./configure --without-gtk --with-sdl2    # must end with "Using SDL 2: yes" and "libpng support: yes"
+./configure --without-gtk --with-sdl    # must end with "User interface: sdl2" and "libpng support: yes"
 make -j4 && sudo make install
 ```
 
 To go back: `sudo cp /usr/local/bin/fuse.before /usr/local/bin/fuse`. The menu also works with a Fuse that
 writes no screenshots.
+
+`--with-sdl` is right for 1.9.0, where it means SDL 2. There, `--with-sdl2` gives only a warning and builds the
+X11 interface, which can't start without a desktop. Fuse 1.8.0 is the other way round: it needs `--with-sdl2`.
 
 #### On any computer
 
@@ -281,7 +286,7 @@ sudo apt install build-essential pkg-config libsdl2-dev libpng-dev \
 
 Pick your versions once, then reuse them below:
 ```bash
-FUSE_VER=1.8.0        # or 1.9.0, etc.
+FUSE_VER=1.9.0
 LIBSPEC_VER=1.6.0
 ```
 
@@ -298,7 +303,7 @@ tar xf "libspectrum-${LIBSPEC_VER}.tar.gz" && cd "libspectrum-${LIBSPEC_VER}"
 cd ~
 wget -O "fuse-${FUSE_VER}.tar.gz" "https://sourceforge.net/projects/fuse-emulator/files/fuse/${FUSE_VER}/fuse-${FUSE_VER}.tar.gz/download"
 tar xf "fuse-${FUSE_VER}.tar.gz" && cd "fuse-${FUSE_VER}"
-./configure --without-gtk --with-sdl2     # the summary must show SDL2 and libpng
+./configure --without-gtk --with-sdl      # the summary must show "User interface: sdl2" and libpng
 make -j4 && sudo make install && sudo ldconfig && cd ~
 ```
 
@@ -332,7 +337,7 @@ Create the empty tape once: `printf 'ZXTape!\x1a\x01\x14' > ~/tape.tzx`
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `apt` Fuse: black screen under kmsdrm | 1.6.0 is SDL1.2 via sdl12-compat; GL-scaling fails headless | Build 1.8.0 with native SDL2 |
+| `apt` Fuse: black screen under kmsdrm | 1.6.0 is SDL1.2 via sdl12-compat; GL-scaling fails headless | Build 1.9.0 with native SDL2 |
 | Fuse launches **3× / loops**, can't exit | `exec` + console autologin: shell is replaced, getty re-logs-in, re-runs Fuse | Use the plain `fuse --full-screen` block — **no `exec`, no `while` loop** |
 | Duplicate launches | The block is in `.bash_profile` more than once (or also in `.profile`) | `grep -n fuse ~/.bash_profile ~/.profile ~/.bashrc` — keep one copy in `.bash_profile` |
 | Locked at black screen with blinking `_` | Shell alive but display left in graphics mode | SSH in and `pkill -f fuse`; or type `reset` blind; or Ctrl+Alt+F2 to another console |
@@ -341,15 +346,15 @@ Create the empty tape once: `printf 'ZXTape!\x1a\x01\x14' > ~/tape.tzx`
 | Verify the GL/KMS stack itself | — | `sudo apt install kmscube && kmscube` → spinning cube = stack OK |
 
 > **Note on `SDL_KMSDRM_DEVICE_INDEX`:** you only need this with the old SDL1.2/compat build,
-> which sometimes grabs the render-only DRM node. The native-SDL2 Fuse 1.8.0 selects the
+> which sometimes grabs the render-only DRM node. The native-SDL2 Fuse selects the
 > connected display node itself, so no index variable is required.
 
 ---
 
 ## Version notes
 
-- Fuse **1.9.0** (mid-2026) also has SDL2 and works with the same steps — just change the
-  version numbers in the URLs. It may want a newer libspectrum; the source-build fallback covers that.
+- Fuse **1.9.0** (mid-2026) works with libspectrum 1.6.0. Fuse 1.8.0 works too, but needs
+  `--with-sdl2` instead of `--with-sdl` in every `configure` command here.
 - Debian sid already packages `fuse-emulator-sdl 1.8.0`, so a future Raspberry Pi OS may ship a
   native-SDL2 Fuse. After any `apt` install, check with `ldd $(which fuse-sdl) | grep -i sdl`; if
   it shows `libSDL2`, you can skip the source build entirely.
