@@ -3,6 +3,7 @@
 mod basic;
 mod menu;
 mod outbox;
+mod screenshot;
 mod settings;
 mod stripes;
 mod tape;
@@ -65,6 +66,19 @@ fn fuse() -> Command {
 
 fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+/// The tapes in a folder, by name.
+fn tapes(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| {
+            // Fuse's half-written files are named .NAME.tzx.tmp
+            path.extension().is_some_and(|e| e == "tzx" || e == "tap")
+        })
+        .collect();
+    paths.sort();
+    Ok(paths)
 }
 
 /// The name of a tape or listing: its file name without the extension.
