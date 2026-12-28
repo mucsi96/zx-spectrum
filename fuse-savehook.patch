@@ -13,22 +13,23 @@ What it does
 Target
     Fuse source tree, files: fuse.c (function main) and tape.c (function
     tape_save_trap).
-    Written against Fuse 1.8.0 / current source.
+    Applies to Fuse 1.9.0 and 1.8.0.
 
 How to apply (from inside the unpacked Fuse source directory)
-    cd fuse-1.8.0
+    cd fuse-1.9.0
     patch -p0 < /path/to/fuse-savehook.patch
 
     Then build as usual:
-    ./configure --without-gtk --with-sdl2 && make && sudo make install
+    ./configure --without-gtk --with-sdl && make && sudo make install
 
-    The summary of configure must say "libpng support: yes" (libpng-dev).
+    The summary of configure must say "User interface: sdl2" and "libpng
+    support: yes" (libpng-dev). Fuse 1.8.0 needs --with-sdl2 instead.
 
     Minor "offset"/"fuzz" messages from patch are fine; only a "FAILED"/
     "*.rej" file means the source differs too much - re-cut against your source.
 
 How to reverse
-    cd fuse-1.8.0
+    cd fuse-1.9.0
     patch -R -p0 < /path/to/fuse-savehook.patch
 
 Runtime
