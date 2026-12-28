@@ -19,6 +19,8 @@ pub struct Program {
     pub listing: String,
     /// A TAP file that starts by itself.
     pub tape: Vec<u8>,
+    /// A PNG the server accepts.
+    pub screenshot: Option<Vec<u8>>,
 }
 
 /// What became of a program in the outbox.
@@ -78,12 +80,15 @@ impl Outbox {
     /// Writes the request to NAME.json. The name came from a file, so it is
     /// safe as one.
     fn keep(&self, program: &Program) -> std::io::Result<()> {
-        let request = serde_json::json!({
+        let mut request = serde_json::json!({
             "name": program.name,
             "language": "sinclair-basic",
             "listing": program.listing,
             "tape": STANDARD.encode(&program.tape),
         });
+        if let Some(screenshot) = &program.screenshot {
+            request["screenshot"] = STANDARD.encode(screenshot).into();
+        }
         std::fs::create_dir_all(&self.dir)?;
         // The Spectrum may be switched off at any time; never leave half a request.
         let half_written = self.dir.join(format!("{}.tmp", program.name));
@@ -209,8 +214,12 @@ mod tests {
         }
 
         fn send(&self, name: &str, listing: &str) -> Vec<(String, Outcome)> {
-            let program =
-                Program { name: name.into(), listing: listing.into(), tape: b"tape".into() };
+            let program = Program {
+                name: name.into(),
+                listing: listing.into(),
+                tape: b"tape".into(),
+                screenshot: None,
+            };
             self.outbox.send(&program).unwrap()
         }
 
@@ -277,6 +286,20 @@ mod tests {
                 "tape": "dGFwZQ==",
             })
         );
+    }
+
+    #[test]
+    fn sent_with_a_screenshot() {
+        let spectrum = Spectrum::new("screenshot");
+        let server = spectrum.answer(&[(201, "{}")]);
+        let program = Program {
+            name: "spiel".into(),
+            listing: "10 CLS\n".into(),
+            tape: b"tape".into(),
+            screenshot: Some(b"png".into()),
+        };
+        assert_eq!(spectrum.outbox.send(&program).unwrap(), [outcome("spiel", Outcome::Sent)]);
+        assert_eq!(server.join().unwrap()[0].body["screenshot"], "cG5n");
     }
 
     #[test]
@@ -363,7 +386,12 @@ mod tests {
         let origin = format!("http://{}", spectrum.address);
         let server = move || Ok(Server { origin: origin.clone(), token: "secret".into() });
         let outbox = Outbox::new(spectrum.dir.clone(), server);
-        let program = Program { name: "x".into(), listing: "10 CLS\n".into(), tape: Vec::new() };
+        let program = Program {
+            name: "x".into(),
+            listing: "10 CLS\n".into(),
+            tape: Vec::new(),
+            screenshot: None,
+        };
         assert_eq!(outbox.send(&program).unwrap(), [outcome("x", Outcome::NoConnection)]);
         assert!(listener.accept().is_err());
     }

@@ -1,14 +1,18 @@
-Fuse ZX Spectrum emulator - per-name tape autosave
-==================================================
+Fuse ZX Spectrum emulator - per-name tape autosave and last screen
+==================================================================
 
 What it does
     Makes SAVE "name" write a standalone tape file to $FUSE_SAVE_DIR/name.tzx
     (one program per file), written atomically (temp file + rename) so a power
     loss mid-save cannot corrupt an existing file. LOAD is unaffected.
+    When Fuse is closed, writes its last screen to
+    $FUSE_SAVE_DIR/.last-screen.png, without Fuse's own menus and dialogs. This
+    needs libpng; without it, or if writing fails, Fuse just closes.
     Inert unless the environment variable FUSE_SAVE_DIR is set.
 
 Target
-    Fuse source tree, file: tape.c (function tape_save_trap).
+    Fuse source tree, files: fuse.c (function main) and tape.c (function
+    tape_save_trap).
     Written against Fuse 1.8.0 / current source.
 
 How to apply (from inside the unpacked Fuse source directory)
@@ -16,10 +20,12 @@ How to apply (from inside the unpacked Fuse source directory)
     patch -p0 < /path/to/fuse-savehook.patch
 
     Then build as usual:
-    ./configure --without-gtk --with-sdl && make && sudo make install
+    ./configure --without-gtk --with-sdl2 && make && sudo make install
+
+    The summary of configure must say "libpng support: yes" (libpng-dev).
 
     Minor "offset"/"fuzz" messages from patch are fine; only a "FAILED"/
-    "*.rej" file means the source differs too much - re-cut against your tape.c.
+    "*.rej" file means the source differs too much - re-cut against your source.
 
 How to reverse
     cd fuse-1.8.0
@@ -30,6 +36,52 @@ Runtime
     FUSE_SAVE_DIR="$HOME/tapes" fuse --full-screen --no-statusbar
 
 --------------------------------------------------------------------------
+--- fuse.c
++++ fuse.c
+@@ -173,6 +173,35 @@
+ 
+ static int fuse_end(void);
+ 
++/* Last screen on exit: write it to $FUSE_SAVE_DIR/.last-screen.png. The write
++   goes to a temp file first and is renamed into place, so nobody ever finds
++   half a picture. */
++static void
++write_last_screen( void )
++{
++#ifdef USE_LIBPNG
++  const char *dir = getenv( "FUSE_SAVE_DIR" );
++  char path[ 4096 ], tmp[ 4096 ];
++  int ui_initialised = display_ui_initialised;
++
++  if( !dir ) return;
++
++  snprintf( path, sizeof( path ), "%s/.last-screen.png", dir );
++  snprintf( tmp,  sizeof( tmp  ), "%s/.last-screen.png.tmp", dir );
++
++  /* Closing the "Exit Fuse?" dialog cleared the record of the screen that
++     screenshot_write() reads. Drawing the frame again fills it. */
++  display_frame();
++
++  /* Without a UI, errors only go to stderr. A dialog would keep Fuse open
++     until somebody presses a key. */
++  display_ui_initialised = 0;
++  if( screenshot_write( tmp, SCALER_NORMAL ) == 0 ) rename( tmp, path );
++  else remove( tmp );
++  display_ui_initialised = ui_initialised;
++#endif				/* #ifdef USE_LIBPNG */
++}
++
+ #ifdef UI_WIN32
+ int fuse_main(int argc, char **argv)
+ #else
+@@ -204,6 +233,7 @@
+       z80_do_opcodes();
+       event_do_events();
+     }
++    write_last_screen();
+     r = debugger_get_exit_code();
+   }
+ 
 --- tape.c
 +++ tape.c
 @@ -573,6 +573,11 @@

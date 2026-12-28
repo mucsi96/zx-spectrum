@@ -111,7 +111,7 @@ write_files:
       # Fuse with native SDL2
       wget -O "fuse-${FUSE_VER}.tar.gz" "https://sourceforge.net/projects/fuse-emulator/files/fuse/${FUSE_VER}/fuse-${FUSE_VER}.tar.gz/download"
       tar xf "fuse-${FUSE_VER}.tar.gz"
-      ( cd "fuse-${FUSE_VER}" && ./configure --without-gtk --with-sdl && make -j"$(nproc)" && make install && ldconfig )
+      ( cd "fuse-${FUSE_VER}" && ./configure --without-gtk --with-sdl2 && make -j"$(nproc)" && make install && ldconfig )
 
       # Install the autostart into the user's home, owned by them
       install -m 0644 -o "$USER_NAME" -g "$USER_NAME" /etc/fuse/bash_profile "${HOME_DIR}/.bash_profile"
@@ -198,12 +198,16 @@ doesn't silently discard the in-memory tape.
 
 [`spectrum-launcher`](spectrum-launcher) is the menu shown on the TV. It lists the programs in
 `~/tapes`, shows the selected listing, and starts it in Fuse. Pressing **S** sends that program to
-[Program Tracker](https://github.com/mucsi96/program-tracker): its listing, and a tape that starts by
-itself. Without a connection the program waits in `~/tapes/.outbox`, and goes out with the next send or
-the next start of the menu. Sending a name again adds a version there.
+[Program Tracker](https://github.com/mucsi96/program-tracker): its listing, a tape that starts by itself,
+and its screenshot when there is one. Without a connection the program waits in `~/tapes/.outbox`, and goes
+out with the next send or the next start of the menu. Sending a name again adds a version there.
 
-Set it up on the Pi, as the kiosk user. `SAVE` only fills `~/tapes` when Fuse was built with
-[`fuse-savehook.patch`](fuse-savehook.patch).
+The screenshot is the last screen before Fuse was closed. It belongs to the program saved last since Fuse
+was started, or else to the opened one, and is kept as `NAME.png` next to its tape. To get a better one,
+open the program, let it run, close Fuse and send it again.
+
+Set it up on the Pi, as the kiosk user. `SAVE` only fills `~/tapes`, and screenshots only appear, when Fuse
+was built with [`fuse-savehook.patch`](fuse-savehook.patch) (see below).
 
 ```bash
 sudo apt install git cargo    # brings gcc, which the build needs too
@@ -230,6 +234,25 @@ PROGRAM_TRACKER_TOKEN=paste-the-device-token-here
 
 Variables already set in the environment win. The menu reads the file for every send, so a change needs no
 restart. Without it, the menu still lists and starts programs, and sent ones wait in the outbox.
+
+#### Fuse with the patch
+
+Build it from a fresh copy of the source that Step 2 downloaded, and keep the installed Fuse to be able to
+go back. The packages of Step 2 are enough.
+
+```bash
+sudo cp -n /usr/local/bin/fuse /usr/local/bin/fuse.before
+mkdir -p ~/fuse-build && cd ~/fuse-build
+tar xf /usr/local/src/fuse-1.8.0.tar.gz && cd fuse-1.8.0
+patch -p0 < ~/zx-spectrum/fuse-savehook.patch
+./configure --without-gtk --with-sdl2    # must end with "Using SDL 2: yes" and "libpng support: yes"
+make -j4 && sudo make install
+```
+
+To go back: `sudo cp /usr/local/bin/fuse.before /usr/local/bin/fuse`. The menu also works with a Fuse that
+writes no screenshots.
+
+#### On any computer
 
 To run a listing on any computer with Rust and Fuse:
 
@@ -275,7 +298,7 @@ tar xf "libspectrum-${LIBSPEC_VER}.tar.gz" && cd "libspectrum-${LIBSPEC_VER}"
 cd ~
 wget -O "fuse-${FUSE_VER}.tar.gz" "https://sourceforge.net/projects/fuse-emulator/files/fuse/${FUSE_VER}/fuse-${FUSE_VER}.tar.gz/download"
 tar xf "fuse-${FUSE_VER}.tar.gz" && cd "fuse-${FUSE_VER}"
-./configure --without-gtk --with-sdl      # summary should show UI = SDL, SDL2 detected
+./configure --without-gtk --with-sdl2     # the summary must show SDL2 and libpng
 make -j4 && sudo make install && sudo ldconfig && cd ~
 ```
 

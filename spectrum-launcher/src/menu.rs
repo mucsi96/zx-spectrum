@@ -16,7 +16,7 @@ use ratatui::{DefaultTerminal, Frame};
 
 use crate::outbox::{Outbox, Outcome, Program};
 use crate::stripes::{self, Stripes};
-use crate::{basic, program_name, settings, tape};
+use crate::{basic, program_name, screenshot, settings, tape};
 
 enum Item {
     New,
@@ -74,6 +74,7 @@ fn read_program(name: &str, path: &Path) -> Result<Program> {
         name: name.into(),
         listing: basic::to_text(&bytes)?,
         tape: tape::self_starting(name, &bytes).context("cannot make its tape")?,
+        screenshot: screenshot::of(path),
     })
 }
 
@@ -162,13 +163,16 @@ impl Menu {
     ) -> Result<std::io::Result<()>> {
         let mut fuse = crate::fuse();
         fuse.args(["--full-screen", "--no-statusbar"])
-            // Tells the patched Fuse where SAVE "name" goes.
+            // Tells the patched Fuse where SAVE "name" and its last screen go.
             .env("FUSE_SAVE_DIR", &self.tapes);
         if let Some(tape) = tape {
             fuse.arg("--tape").arg(tape);
         }
+        let session = screenshot::Session::start(&self.tapes, tape);
         ratatui::restore();
         let status = fuse.status();
+        // Without a screenshot, the program can still be started and sent.
+        let _ = session.and_then(screenshot::Session::finish);
         *terminal = ratatui::init();
         stripes::set_console_palette()?;
         // Keys pressed inside Fuse also reach the console; drop them.
@@ -206,16 +210,9 @@ impl Menu {
     }
 
     fn reload(&mut self) -> Result<()> {
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(&self.tapes)?
-            .filter_map(|entry| Some(entry.ok()?.path()))
-            .filter(|path| {
-                // Fuse's half-written files are named .NAME.tzx.tmp
-                path.extension().is_some_and(|e| e == "tzx" || e == "tap")
-            })
-            .collect();
-        paths.sort();
+        let tapes = crate::tapes(&self.tapes)?;
         self.items = vec![Item::New];
-        self.items.extend(paths.into_iter().map(|path| Item::Program {
+        self.items.extend(tapes.into_iter().map(|path| Item::Program {
             name: program_name(&path),
             listing: crate::listing(&path).map_err(|error| format!("{error:#}")),
             path,
