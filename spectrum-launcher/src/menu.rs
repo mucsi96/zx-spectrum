@@ -10,10 +10,11 @@ use anyhow::{Context, Result};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Margin};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::basic::{Kind, Piece};
 use crate::outbox::{Outbox, Outcome, Program};
 use crate::stripes::{self, Stripes};
 use crate::{basic, program_name, screenshot, settings, tape};
@@ -24,7 +25,7 @@ enum Item {
         path: PathBuf,
         name: String,
         /// `None` without a readable BASIC program.
-        listing: Option<String>,
+        listing: Option<Vec<Vec<Piece>>>,
     },
     ShutDown,
 }
@@ -57,6 +58,26 @@ pub fn run(tapes: PathBuf) -> Result<()> {
     let result = menu.show(&mut terminal);
     ratatui::restore();
     result
+}
+
+fn read_listing(path: &Path) -> Result<Vec<Vec<Piece>>> {
+    basic::to_lines(&tape::read_program(&crate::read(path)?)?)
+}
+
+fn coloured(listing: &[Vec<Piece>]) -> Text<'static> {
+    let span = |(kind, text): &Piece| Span::from(text.clone()).fg(colour(*kind));
+    listing.iter().map(|line| line.iter().map(span).collect::<Line>()).collect()
+}
+
+/// The same roles have a colour of their own in Program Tracker's web app.
+fn colour(kind: Kind) -> Color {
+    match kind {
+        Kind::Keyword => stripes::CYAN,
+        Kind::String => stripes::GREEN,
+        Kind::Number => stripes::YELLOW,
+        Kind::LineNumber | Kind::Comment => Color::Gray,
+        Kind::Plain => Color::White,
+    }
 }
 
 /// Reads a tape into what is sent of it.
@@ -223,7 +244,7 @@ impl Menu {
         self.items = vec![Item::New];
         self.items.extend(tapes.into_iter().map(|path| Item::Program {
             name: program_name(&path),
-            listing: crate::listing(&path).ok(),
+            listing: read_listing(&path).ok(),
             path,
         }));
         self.items.push(Item::ShutDown);
@@ -257,14 +278,15 @@ impl Menu {
         frame.render_stateful_widget(list, left, &mut self.list);
 
         let (title, text) = match self.selected() {
-            Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum."),
+            Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum.".into()),
             Item::Program { name, listing, .. } => (
                 name.as_str(),
-                listing
-                    .as_deref()
-                    .unwrap_or("Das Programm auf dieser Kassette kann ich nicht lesen."),
+                listing.as_deref().map_or_else(
+                    || "Das Programm auf dieser Kassette kann ich nicht lesen.".into(),
+                    coloured,
+                ),
             ),
-            Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus."),
+            Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus.".into()),
         };
         let preview = Paragraph::new(text)
             .wrap(Wrap { trim: false })
@@ -327,6 +349,53 @@ mod tests {
         menu.list.select(Some(1));
         menu.send();
         assert_shows(&screen(&mut menu, 1), &["Ich kann kaputt nicht senden."]);
+    }
+
+    #[test]
+    fn colours_the_listing() {
+        let tapes = std::env::temp_dir().join(format!("spectrum-colours-{}", std::process::id()));
+        std::fs::create_dir_all(&tapes).unwrap();
+        // The string is too long for one row, so it goes on in the next.
+        let text = format!("10 PRINT \"{}\";a;5\n20 REM zu", "x".repeat(60));
+        let program = basic::from_text(&text).unwrap();
+        let tap = tape::write_tap("bunt", &program.bytes, program.first_line).unwrap();
+        std::fs::write(tapes.join("bunt.tap"), tap).unwrap();
+        let mut menu = Menu::new(tapes.clone()).unwrap();
+        std::fs::remove_dir_all(tapes).unwrap();
+
+        menu.list.select(Some(1));
+        let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
+        terminal.draw(|frame| menu.draw(frame)).unwrap();
+        let shown: Vec<(&str, Color)> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(80)
+            .skip(5) // the header and the top border
+            .take(17)
+            .flat_map(|row| &row[31..79])
+            .filter(|cell| cell.symbol() != " ")
+            .map(|cell| (cell.symbol(), cell.fg))
+            .collect();
+
+        let colours_of = |symbol: &str| -> Vec<Color> {
+            let mut colours: Vec<_> =
+                shown.iter().filter(|(s, _)| *s == symbol).map(|(_, colour)| *colour).collect();
+            colours.dedup();
+            colours
+        };
+        for (symbol, colour) in [
+            ("1", Color::Gray),
+            ("P", stripes::CYAN),
+            ("x", stripes::GREEN),
+            ("a", Color::White),
+            ("5", stripes::YELLOW),
+            ("M", stripes::CYAN),
+            ("z", Color::Gray),
+        ] {
+            assert_eq!(colours_of(symbol), [colour], "{symbol}");
+        }
+        assert_eq!(shown.iter().filter(|(symbol, _)| *symbol == "x").count(), 60);
     }
 
     #[test]

@@ -197,8 +197,8 @@ doesn't silently discard the in-memory tape.
 ### Program menu, and sending programs to Program Tracker
 
 [`spectrum-launcher`](spectrum-launcher) is the menu shown on the screen. Its texts are German; the command
-line stays English. It lists the programs in `~/tapes`, shows the selected listing, and starts it in Fuse.
-Pressing **S** sends that program to [Program Tracker](https://github.com/mucsi96/program-tracker): its
+line stays English. It lists the programs in `~/tapes`, shows the selected listing in color, and starts it in
+Fuse. Pressing **S** sends that program to [Program Tracker](https://github.com/mucsi96/program-tracker): its
 listing, a tape that starts by itself, and its screenshot when there is one. Without a connection the program
 waits in `~/tapes/.outbox`, and goes out with the next send or the next start of the menu. Sending a name
 again adds a version there. If Program Tracker refuses a program, the menu says so without the reason, which

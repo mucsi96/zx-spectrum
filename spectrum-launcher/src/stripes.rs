@@ -9,8 +9,8 @@ use ratatui::widgets::Widget;
 
 const RED: Color = Color::Rgb(255, 0, 0);
 pub const YELLOW: Color = Color::Rgb(255, 255, 0);
-const GREEN: Color = Color::Rgb(0, 255, 0);
-const CYAN: Color = Color::Rgb(0, 255, 255);
+pub const GREEN: Color = Color::Rgb(0, 255, 0);
+pub const CYAN: Color = Color::Rgb(0, 255, 255);
 
 const COLOURS: [Color; 4] = [RED, YELLOW, GREEN, CYAN];
 const STRIPE_WIDTH: u16 = 5;
