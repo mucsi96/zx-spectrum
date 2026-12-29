@@ -1,15 +1,15 @@
 //! Program picker for the Fuse ZX Spectrum kiosk, and tools for its programs.
 
 mod basic;
+mod library;
 mod menu;
-mod outbox;
-mod screenshot;
+mod session;
 mod settings;
 mod stripes;
 mod tape;
 mod tracker;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -26,10 +26,10 @@ Usage:
                                          Tracker, each with the NAME.png next to it
 
 Environment:
-  SPECTRUM_TAPES  saved programs    (default: ~/tapes)
-  FUSE            emulator to start (default: fuse)
+  FUSE             emulator to start (default: fuse)
+  XDG_RUNTIME_DIR  folder in memory for the files of a running Fuse; the login sets it
 
-Where programs are stored and sent, from the environment or else from ~/.env:
+Where programs are stored, from the environment or else from ~/.env:
   PROGRAM_TRACKER_HOST   host name of Program Tracker, such as programs.example.com
   PROGRAM_TRACKER_TOKEN  device token from Program Tracker's Settings > Devices";
 
@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        [] => menu::run(tapes_folder()?),
+        [] => menu::run(Tracker::new(settings::load)),
         ["run", file] => run(Path::new(file)),
         ["list", file] => {
             print!("{}", listing(Path::new(file))?);
@@ -59,35 +59,12 @@ fn main() -> Result<()> {
     }
 }
 
-fn tapes_folder() -> Result<PathBuf> {
-    match std::env::var_os("SPECTRUM_TAPES") {
-        Some(path) => Ok(path.into()),
-        None => {
-            let home = std::env::var_os("HOME").context("HOME is not set")?;
-            Ok(Path::new(&home).join("tapes"))
-        }
-    }
-}
-
 fn fuse() -> Command {
     Command::new(std::env::var_os("FUSE").unwrap_or("fuse".into()))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))
-}
-
-/// The tapes in a folder, by name.
-fn tapes(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)?
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| {
-            // Fuse's half-written files are named .NAME.tzx.tmp
-            path.extension().is_some_and(|e| e == "tzx" || e == "tap")
-        })
-        .collect();
-    paths.sort();
-    Ok(paths)
 }
 
 /// The name of a tape or listing: its file name without the extension.
@@ -113,7 +90,7 @@ fn read_program(path: &Path) -> Result<Program> {
     Ok(Program {
         listing: basic::to_text(&bytes)?,
         tape: tape::self_starting(&name, &bytes).context("cannot make its tape")?,
-        screenshot: screenshot::of(path),
+        screenshot: session::read_screen(&path.with_extension("png")),
         name,
     })
 }
@@ -179,6 +156,7 @@ fn run(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -235,7 +213,6 @@ mod tests {
 
     #[test]
     fn saves_tapes_and_listings() {
-        // A start line from 32768 on means that the program doesn't start by itself.
         let folder = Folder::new(
             "save",
             &[("eins.tap", &tape(0x8000)), ("eins.png", PNG), ("drei.bas", LISTING.as_bytes())],

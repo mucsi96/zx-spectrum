@@ -1,4 +1,4 @@
-//! Where programs are sent: the host name and device token of Program Tracker,
+//! Where programs are stored: the host name and device token of Program Tracker,
 //! from the environment or else from `~/.env`.
 //!
 //! Errors are shown on the screen, so they are German and never quote a value: it
@@ -63,8 +63,8 @@ fn read_file(file: &Path) -> Result<HashMap<String, String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu::report;
-    use crate::outbox::Outcome;
+    use crate::menu::explain;
+    use crate::tracker::Problem;
 
     /// Reads a file with this content, or a missing one, and these variables.
     fn read_with(content: Option<&str>, environment: &[(&str, &str)]) -> Result<Server, String> {
@@ -89,8 +89,7 @@ mod tests {
     }
 
     fn assert_fits_the_menu(problem: &str) {
-        let outcome = ("spiel".into(), Outcome::NotSetUp(problem.into()));
-        let sentence = report(Some("spiel"), &[outcome]);
+        let sentence = explain(&Problem::NotSetUp(problem.into()));
         assert!(sentence.contains(problem) && sentence.chars().count() <= 80, "{sentence}");
     }
 

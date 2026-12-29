@@ -91,6 +91,12 @@ pub fn self_starting(name: &str, program: &[u8]) -> Result<Vec<u8>> {
     write_tap(name, program, first_line)
 }
 
+/// Builds a .tap file with a saved program that doesn't start by itself.
+pub fn waiting(name: &str, program: &[u8]) -> Result<Vec<u8>> {
+    // Where a start line would be, the ROM reads any number from 0x4000 on as none.
+    write_tap(name, program, 0x8000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +125,14 @@ mod tests {
     #[test]
     fn starts_a_saved_program_from_its_first_line() {
         assert_eq!(self_starting("x", PROGRAM).unwrap(), write_tap("x", PROGRAM, 10).unwrap());
+    }
+
+    #[test]
+    fn an_opened_program_does_not_start_by_itself() {
+        let tap = waiting("x", PROGRAM).unwrap();
+        assert_eq!(read_program(&tap).unwrap(), PROGRAM);
+        // The start line in the header, after its length, flag, type, name and size.
+        assert_eq!(tap[16..18], [0x00, 0x80]);
     }
 
     #[test]
