@@ -1,4 +1,4 @@
-//! The fullscreen menu shown on the Spectrum's TV. Its texts are German.
+//! The fullscreen menu shown on the Spectrum's screen. Its texts are German.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -286,7 +286,7 @@ mod tests {
 
     use super::*;
 
-    /// What the TV shows with 80 columns when this item is selected.
+    /// What the screen shows with 80 columns when this item is selected.
     fn screen(menu: &mut Menu, selected: usize) -> String {
         menu.list.select(Some(selected));
         let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();

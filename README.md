@@ -196,7 +196,7 @@ doesn't silently discard the in-memory tape.
 
 ### Program menu, and sending programs to Program Tracker
 
-[`spectrum-launcher`](spectrum-launcher) is the menu shown on the TV. Its texts are German; the command
+[`spectrum-launcher`](spectrum-launcher) is the menu shown on the screen. Its texts are German; the command
 line stays English. It lists the programs in `~/tapes`, shows the selected listing, and starts it in Fuse.
 Pressing **S** sends that program to [Program Tracker](https://github.com/mucsi96/program-tracker): its
 listing, a tape that starts by itself, and its screenshot when there is one. Without a connection the program
