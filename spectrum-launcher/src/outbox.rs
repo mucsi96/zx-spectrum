@@ -27,12 +27,15 @@ pub struct Program {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Sent,
-    /// The program itself is wrong, so it is dropped: trying again can't help.
-    Refused(String),
+    // It is dropped after these two, because trying again can't help.
+    /// The server says the program itself is wrong.
+    Refused,
+    /// Its file in the outbox cannot be read.
+    Unreadable,
     // It waits in the outbox after any of these.
     NoConnection,
     TokenNotAccepted,
-    /// Says which setting is wrong.
+    /// Says in German which setting is wrong.
     NotSetUp(String),
     /// The server answered with this unexpected status.
     ServerProblem(u16),
@@ -113,7 +116,7 @@ impl Outbox {
                 Err(problem) => Outcome::NotSetUp(problem.clone()),
             };
             match outcome {
-                Outcome::Sent | Outcome::Refused(_) => {
+                Outcome::Sent | Outcome::Refused | Outcome::Unreadable => {
                     // If this fails, it is sent again, which changes nothing.
                     let _ = std::fs::remove_file(file);
                 }
@@ -139,25 +142,17 @@ impl Outbox {
     }
 
     fn post(&self, server: &Server, file: &Path) -> Outcome {
-        let Ok(request) = std::fs::read(file) else {
-            return Outcome::Refused("it cannot be read".into());
-        };
+        let Ok(request) = std::fs::read(file) else { return Outcome::Unreadable };
         let response = self
             .agent
             .post(format!("{}{PATH}", server.origin))
             .header("Authorization", format!("Bearer {}", server.token))
             .content_type("application/json")
             .send(&request);
-        let Ok(mut response) = response else { return Outcome::NoConnection };
+        let Ok(response) = response else { return Outcome::NoConnection };
         match response.status().as_u16() {
             200 | 201 => Outcome::Sent,
-            400 | 413 => {
-                let body = response.body_mut().read_to_vec().unwrap_or_default();
-                let reason = serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|body| Some(body.get("error")?.as_str()?.to_owned()));
-                Outcome::Refused(reason.unwrap_or("Program Tracker did not accept it".into()))
-            }
+            400 | 413 => Outcome::Refused,
             401 => Outcome::TokenNotAccepted,
             status => Outcome::ServerProblem(status),
         }
@@ -333,11 +328,18 @@ mod tests {
     fn refused_as_invalid() {
         let spectrum = Spectrum::new("refused");
         let server = spectrum.answer(&[(400, r#"{"error":"The listing is empty"}"#), (413, "")]);
-        let refused = |reason: &str| [outcome("spiel", Outcome::Refused(reason.into()))];
-        assert_eq!(spectrum.send("spiel", ""), refused("The listing is empty"));
-        assert_eq!(spectrum.send("spiel", ""), refused("Program Tracker did not accept it"));
+        for _ in 0..2 {
+            assert_eq!(spectrum.send("spiel", ""), [outcome("spiel", Outcome::Refused)]);
+        }
         assert!(spectrum.waiting().is_empty());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn unreadable_in_the_outbox() {
+        let spectrum = Spectrum::new("unreadable");
+        std::fs::create_dir_all(spectrum.dir.join("spiel.json")).unwrap();
+        assert_eq!(spectrum.outbox.deliver(), [outcome("spiel", Outcome::Unreadable)]);
     }
 
     #[test]
@@ -372,8 +374,8 @@ mod tests {
     #[test]
     fn waits_until_it_is_set_up() {
         let mut spectrum = Spectrum::new("setup");
-        spectrum.outbox.server = Box::new(|| Err("~/.env is missing".into()));
-        let not_set_up = Outcome::NotSetUp("~/.env is missing".into());
+        spectrum.outbox.server = Box::new(|| Err("~/.env fehlt".into()));
+        let not_set_up = Outcome::NotSetUp("~/.env fehlt".into());
         assert_eq!(spectrum.send("spiel", "10 CLS\n"), [outcome("spiel", not_set_up)]);
         assert_eq!(spectrum.waiting(), ["spiel"]);
     }
