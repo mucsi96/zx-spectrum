@@ -1,4 +1,4 @@
-//! The fullscreen menu shown on the Spectrum's TV.
+//! The fullscreen menu shown on the Spectrum's TV. Its texts are German.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,7 +23,8 @@ enum Item {
     Program {
         path: PathBuf,
         name: String,
-        listing: Result<String, String>,
+        /// `None` without a readable BASIC program.
+        listing: Option<String>,
     },
     ShutDown,
 }
@@ -40,16 +41,7 @@ struct Menu {
 
 pub fn run(tapes: PathBuf) -> Result<()> {
     std::fs::create_dir_all(&tapes)?;
-    let mut menu = Menu {
-        outbox: Arc::new(Outbox::new(tapes.join(".outbox"), settings::load)),
-        tapes,
-        items: Vec::new(),
-        list: ListState::default().with_selected(Some(0)),
-        status: String::new(),
-        sending: false,
-        results: channel(),
-    };
-    menu.reload()?;
+    let mut menu = Menu::new(tapes)?;
 
     // Deliver anything that was sent while offline.
     let (outbox, results) = (menu.outbox.clone(), menu.results.0.clone());
@@ -79,30 +71,50 @@ fn read_program(name: &str, path: &Path) -> Result<Program> {
 }
 
 /// Says what happened to the program just sent. Others that were waiting are
-/// only mentioned when refused, because they will not be tried again.
-fn report(sent: Option<&str>, outcomes: &[(String, Outcome)]) -> String {
+/// only mentioned when they will not be tried again.
+pub fn report(sent: Option<&str>, outcomes: &[(String, Outcome)]) -> String {
     let sentences: Vec<String> = outcomes
         .iter()
         .filter(|(name, outcome)| {
-            Some(name.as_str()) == sent || matches!(outcome, Outcome::Refused(_))
+            Some(name.as_str()) == sent || matches!(outcome, Outcome::Refused | Outcome::Unreadable)
         })
         .map(|(name, outcome)| match outcome {
-            Outcome::Sent => format!("{name} was sent!"),
-            Outcome::Refused(reason) => format!("Could not send {name}: {reason}."),
-            Outcome::NoConnection => format!("No connection. {name} will be sent later."),
+            Outcome::Sent => format!("{name} wurde gesendet!"),
+            Outcome::Refused => format!("Program Tracker nimmt {name} nicht an."),
+            Outcome::Unreadable => cannot_send(name),
+            Outcome::NoConnection => format!("Keine Verbindung. {name} wird später gesendet."),
             Outcome::TokenNotAccepted => {
-                "The Spectrum is not connected to Program Tracker. Ask a grown-up.".into()
+                "Der Spectrum ist nicht mit Program Tracker verbunden. Frag einen Erwachsenen."
+                    .into()
             }
-            Outcome::NotSetUp(reason) => format!("Cannot send yet. Ask a grown-up: {reason}."),
+            Outcome::NotSetUp(reason) => format!("Frag einen Erwachsenen: {reason}."),
             Outcome::ServerProblem(status) => {
-                format!("Program Tracker has a problem ({status}). {name} will be sent later.")
+                format!("Program Tracker hat ein Problem ({status}). {name} wird später gesendet.")
             }
         })
         .collect();
     sentences.join(" ")
 }
 
+fn cannot_send(name: &str) -> String {
+    format!("Ich kann {name} nicht senden.")
+}
+
 impl Menu {
+    fn new(tapes: PathBuf) -> Result<Self> {
+        let mut menu = Self {
+            outbox: Arc::new(Outbox::new(tapes.join(".outbox"), settings::load)),
+            tapes,
+            items: Vec::new(),
+            list: ListState::default().with_selected(Some(0)),
+            status: String::new(),
+            sending: false,
+            results: channel(),
+        };
+        menu.reload()?;
+        Ok(menu)
+    }
+
     fn show(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         loop {
             if let Ok(status) = self.results.1.try_recv() {
@@ -142,15 +154,15 @@ impl Menu {
             Item::ShutDown => {
                 let result = Command::new("sudo").args(["-n", "systemctl", "poweroff"]).output();
                 self.status = match result {
-                    Ok(output) if output.status.success() => "Goodbye!".into(),
-                    _ => "Could not shut down.".into(),
+                    Ok(output) if output.status.success() => "Tschüss!".into(),
+                    _ => "Ich kann den Spectrum nicht ausschalten.".into(),
                 };
                 return Ok(());
             }
         };
         self.status = match self.start_fuse(terminal, tape.as_deref())? {
             Ok(()) => String::new(),
-            Err(error) => format!("Could not start Fuse: {error}"),
+            Err(_) => "Ich kann Fuse nicht starten.".into(),
         };
         self.reload()
     }
@@ -184,27 +196,24 @@ impl Menu {
 
     fn send(&mut self) {
         let Item::Program { name, path, .. } = self.selected() else {
-            self.status = "Choose one of your programs first.".into();
+            self.status = "Wähle zuerst eins von deinen Programmen.".into();
             return;
         };
         if self.sending {
             return;
         }
         let name = name.clone();
-        let program = match read_program(&name, path) {
-            Ok(program) => program,
-            Err(error) => {
-                self.status = format!("Cannot send {name}: {error:#}");
-                return;
-            }
+        let Ok(program) = read_program(&name, path) else {
+            self.status = cannot_send(&name);
+            return;
         };
-        self.status = format!("Sending {name} ...");
+        self.status = format!("{name} wird gesendet ...");
         self.sending = true;
         let (outbox, results) = (self.outbox.clone(), self.results.0.clone());
         std::thread::spawn(move || {
             let _ = results.send(match outbox.send(&program) {
                 Ok(outcomes) => report(Some(&name), &outcomes),
-                Err(error) => format!("Could not send {name}: {error:#}"),
+                Err(_) => cannot_send(&name),
             });
         });
     }
@@ -214,7 +223,7 @@ impl Menu {
         self.items = vec![Item::New];
         self.items.extend(tapes.into_iter().map(|path| Item::Program {
             name: program_name(&path),
-            listing: crate::listing(&path).map_err(|error| format!("{error:#}")),
+            listing: crate::listing(&path).ok(),
             path,
         }));
         self.items.push(Item::ShutDown);
@@ -237,22 +246,25 @@ impl Menu {
         frame.render_widget(title, header.inner(Margin::new(2, 1)));
 
         let names = self.items.iter().map(|item| match item {
-            Item::New => "New program",
+            Item::New => "Neues Programm",
             Item::Program { name, .. } => name,
-            Item::ShutDown => "Shut down",
+            Item::ShutDown => "Ausschalten",
         });
         let list = List::new(names)
-            .block(Block::bordered().title(" Programs "))
+            .block(Block::bordered().title(" Programme "))
             .highlight_symbol("> ")
             .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
         frame.render_stateful_widget(list, left, &mut self.list);
 
         let (title, text) = match self.selected() {
-            Item::New => ("New program", "Start with an empty Spectrum."),
-            Item::Program { name, listing, .. } => {
-                (name.as_str(), listing.as_ref().unwrap_or_else(|error| error).as_str())
-            }
-            Item::ShutDown => ("Shut down", "Turn the Spectrum off."),
+            Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum."),
+            Item::Program { name, listing, .. } => (
+                name.as_str(),
+                listing
+                    .as_deref()
+                    .unwrap_or("Das Programm auf dieser Kassette kann ich nicht lesen."),
+            ),
+            Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus."),
         };
         let preview = Paragraph::new(text)
             .wrap(Wrap { trim: false })
@@ -261,8 +273,100 @@ impl Menu {
 
         frame.render_widget(Line::from(self.status.as_str()).bold().fg(stripes::YELLOW), status);
         frame.render_widget(
-            Line::from("Up/Down: choose   Enter: start   S: send   (F10 in Fuse: come back)"),
+            Line::from("Hoch/Runter: wählen   Enter: starten   S: senden   (F10 in Fuse: zurück)"),
             help,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+
+    /// What the TV shows with 80 columns when this item is selected.
+    fn screen(menu: &mut Menu, selected: usize) -> String {
+        menu.list.select(Some(selected));
+        let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
+        terminal.draw(|frame| menu.draw(frame)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    fn assert_shows(screen: &str, texts: &[&str]) {
+        for text in texts {
+            assert!(screen.contains(text), "{text} is not in\n{screen}");
+        }
+    }
+
+    #[test]
+    fn every_screen_is_german() {
+        let tapes = std::env::temp_dir().join(format!("spectrum-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&tapes).unwrap();
+        std::fs::write(tapes.join("kaputt.tap"), "x").unwrap();
+        let mut menu = Menu::new(tapes.clone()).unwrap();
+        std::fs::remove_dir_all(tapes).unwrap();
+
+        let new = screen(&mut menu, 0);
+        assert_shows(
+            &new,
+            &[" Programme ", " Neues Programm ", "Starte mit einem leeren Spectrum."],
+        );
+        assert_shows(
+            &new,
+            &["Hoch/Runter: wählen   Enter: starten   S: senden   (F10 in Fuse: zurück)"],
+        );
+        // Wrapped, because the listing is only as wide as the right side.
+        assert_shows(&screen(&mut menu, 1), &["Das Programm auf dieser Kassette kann ich nicht"]);
+        assert_shows(&screen(&mut menu, 2), &[" Ausschalten ", "Schalte den Spectrum aus."]);
+
+        menu.list.select(Some(0));
+        menu.send();
+        assert_shows(&screen(&mut menu, 0), &["Wähle zuerst eins von deinen Programmen."]);
+        menu.list.select(Some(1));
+        menu.send();
+        assert_shows(&screen(&mut menu, 1), &["Ich kann kaputt nicht senden."]);
+    }
+
+    #[test]
+    fn says_what_happened_in_one_german_line() {
+        // As long as a name can be on the Spectrum.
+        let name = "ratespiel2";
+        for (outcome, expected) in [
+            (Outcome::Sent, "ratespiel2 wurde gesendet!"),
+            (Outcome::Refused, "Program Tracker nimmt ratespiel2 nicht an."),
+            (Outcome::Unreadable, "Ich kann ratespiel2 nicht senden."),
+            (Outcome::NoConnection, "Keine Verbindung. ratespiel2 wird später gesendet."),
+            (
+                Outcome::TokenNotAccepted,
+                "Der Spectrum ist nicht mit Program Tracker verbunden. Frag einen Erwachsenen.",
+            ),
+            (
+                Outcome::NotSetUp("PROGRAM_TRACKER_TOKEN fehlt in ~/.env".into()),
+                "Frag einen Erwachsenen: PROGRAM_TRACKER_TOKEN fehlt in ~/.env.",
+            ),
+            (
+                Outcome::ServerProblem(503),
+                "Program Tracker hat ein Problem (503). ratespiel2 wird später gesendet.",
+            ),
+        ] {
+            let sentence = report(Some(name), &[(name.into(), outcome)]);
+            assert_eq!(sentence, expected);
+            assert!(sentence.chars().count() <= 80, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn mentions_others_only_when_they_are_dropped() {
+        let outcomes = [
+            ("eins".into(), Outcome::Refused),
+            ("zwei".into(), Outcome::Unreadable),
+            ("drei".into(), Outcome::Sent),
+        ];
+        assert_eq!(
+            report(None, &outcomes),
+            "Program Tracker nimmt eins nicht an. Ich kann zwei nicht senden."
         );
     }
 }

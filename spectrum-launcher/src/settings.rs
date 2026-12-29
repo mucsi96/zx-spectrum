@@ -1,8 +1,8 @@
 //! Where programs are sent: the host name and device token of Program Tracker,
 //! from the environment or else from `~/.env`.
 //!
-//! Errors are shown on the TV, so they never quote a value: it could be the
-//! token.
+//! Errors are shown on the TV, so they are German and never quote a value: it
+//! could be the token.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,7 +19,7 @@ pub struct Server {
 
 /// Reads the settings, or says what a grown-up has to fix.
 pub fn load() -> Result<Server, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let home = std::env::var_os("HOME").ok_or("HOME fehlt")?;
     read(&Path::new(&home).join(".env"), |name| std::env::var(name).ok())
 }
 
@@ -35,16 +35,16 @@ fn read(file: &Path, environment: impl Fn(&str) -> Option<String>) -> Result<Ser
             Some(value) => value,
             None => from_file()?,
         };
-        if value.is_empty() { Err(format!("{name} is missing in ~/.env")) } else { Ok(value) }
+        if value.is_empty() { Err(format!("{name} fehlt in ~/.env")) } else { Ok(value) }
     };
 
     let host = setting(HOST)?;
     if !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
-        return Err(format!("{HOST} must be only a host name"));
+        return Err(format!("{HOST} darf nur ein Hostname sein"));
     }
     let token = setting(TOKEN)?;
     if !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!("{TOKEN} is not a device token"));
+        return Err(format!("{TOKEN} ist kein Geräte-Token"));
     }
     Ok(Server { origin: format!("https://{host}"), token })
 }
@@ -52,17 +52,19 @@ fn read(file: &Path, environment: impl Fn(&str) -> Option<String>) -> Result<Ser
 fn read_file(file: &Path) -> Result<HashMap<String, String>, String> {
     dotenvy::from_path_iter(file).and_then(Iterator::collect).map_err(|error| match error {
         dotenvy::Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            "~/.env is missing".into()
+            "~/.env fehlt".into()
         }
-        dotenvy::Error::Io(_) => "~/.env cannot be read".into(),
+        dotenvy::Error::Io(_) => "~/.env ist nicht lesbar".into(),
         // The original message quotes the line.
-        _ => "~/.env has a line that is not NAME=value".into(),
+        _ => "eine Zeile in ~/.env ist nicht NAME=Wert".into(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu::report;
+    use crate::outbox::Outcome;
 
     /// Reads a file with this content, or a missing one, and these variables.
     fn read_with(content: Option<&str>, environment: &[(&str, &str)]) -> Result<Server, String> {
@@ -81,7 +83,15 @@ mod tests {
     }
 
     fn problem(content: Option<&str>) -> String {
-        read_with(content, &[]).err().expect("should not be accepted")
+        let problem = read_with(content, &[]).err().expect("should not be accepted");
+        assert_fits_the_menu(&problem);
+        problem
+    }
+
+    fn assert_fits_the_menu(problem: &str) {
+        let outcome = ("spiel".into(), Outcome::NotSetUp(problem.into()));
+        let sentence = report(Some("spiel"), &[outcome]);
+        assert!(sentence.contains(problem) && sentence.chars().count() <= 80, "{sentence}");
     }
 
     #[test]
@@ -104,11 +114,11 @@ mod tests {
 
     #[test]
     fn says_what_is_missing() {
-        assert_eq!(problem(None), "~/.env is missing");
-        assert_eq!(problem(Some("")), "PROGRAM_TRACKER_HOST is missing in ~/.env");
+        assert_eq!(problem(None), "~/.env fehlt");
+        assert_eq!(problem(Some("")), "PROGRAM_TRACKER_HOST fehlt in ~/.env");
         assert_eq!(
             problem(Some("PROGRAM_TRACKER_HOST=programs.example.com\nPROGRAM_TRACKER_TOKEN=\n")),
-            "PROGRAM_TRACKER_TOKEN is missing in ~/.env"
+            "PROGRAM_TRACKER_TOKEN fehlt in ~/.env"
         );
     }
 
@@ -116,16 +126,29 @@ mod tests {
     fn takes_only_a_host_name() {
         for host in ["http://programs.example.com", "programs.example.com/x", "a@b", "a:80"] {
             let file = format!("PROGRAM_TRACKER_HOST={host}\nPROGRAM_TRACKER_TOKEN=t\n");
-            assert_eq!(problem(Some(&file)), "PROGRAM_TRACKER_HOST must be only a host name");
+            assert_eq!(problem(Some(&file)), "PROGRAM_TRACKER_HOST darf nur ein Hostname sein");
         }
+    }
+
+    #[test]
+    fn says_when_the_file_is_unreadable() {
+        // A folder can be opened but not read.
+        let problem = read(&std::env::temp_dir(), |_| None).err().unwrap();
+        assert_eq!(problem, "~/.env ist nicht lesbar");
+        assert_fits_the_menu(&problem);
     }
 
     #[test]
     fn never_quotes_the_token() {
         let host = "PROGRAM_TRACKER_HOST=programs.example.com";
-        for line in ["PROGRAM_TRACKER_TOKEN secret", "PROGRAM_TRACKER_TOKEN='secret with spaces'"] {
-            let problem = problem(Some(&format!("{host}\n{line}\n")));
-            assert!(!problem.contains("secret"), "{problem}");
+        for (line, expected) in [
+            ("PROGRAM_TRACKER_TOKEN secret", "eine Zeile in ~/.env ist nicht NAME=Wert"),
+            (
+                "PROGRAM_TRACKER_TOKEN='secret with spaces'",
+                "PROGRAM_TRACKER_TOKEN ist kein Geräte-Token",
+            ),
+        ] {
+            assert_eq!(problem(Some(&format!("{host}\n{line}\n"))), expected);
         }
     }
 }
