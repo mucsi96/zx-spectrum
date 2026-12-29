@@ -194,24 +194,34 @@ First-time check: the tape starts empty, so do `SAVE "test"`, then Media → Tap
 reboot, and `LOAD ""` — it should come back. Keep "Confirm actions" enabled (default) so a stray reset
 doesn't silently discard the in-memory tape.
 
-### Program menu, and sending programs to Program Tracker
+### Program menu, with the programs in Program Tracker
 
 [`spectrum-launcher`](spectrum-launcher) is the menu shown on the screen. Its texts are German; the command
-line stays English. It lists the programs in `~/tapes`, shows the selected listing in color, and starts it in
-Fuse. Pressing **S** sends that program to [Program Tracker](https://github.com/mucsi96/program-tracker): its
-listing, a tape that starts by itself, and its screenshot when there is one. Without a connection the program
-waits in `~/tapes/.outbox`, and goes out with the next send or the next start of the menu. Sending a name
-again adds a version there. If Program Tracker refuses a program, the menu says so without the reason, which
-is in the server's answer to the same request sent with `curl`.
+line stays English. All programs live in [Program Tracker](https://github.com/mucsi96/program-tracker), none on
+the SD card. The menu lists them, shows the selected listing in color, and opens it in Fuse, where it doesn't
+start by itself.
+
+`SAVE "name"` in Fuse stores the program in Program Tracker while Fuse keeps running: its listing, a tape, and
+its screenshot when there is one. Saving a name again adds a version there. Only BASIC programs are stored; the
+menu says so after `SAVE "name" SCREEN$` and the like. Pressing **F** in the menu marks the selected program as a
+favorite, or removes the mark. The web app shows only favorites.
 
 The screenshot is the screen when the program last stopped, or when Fuse was closed while it was still
 running. Listing or editing afterwards doesn't change it, and the report, such as `0 OK, 40:1`, isn't in it.
 A program gets the screen only if the code that ran is exactly the code saved under its name, no matter
-whether it was saved before or after the run. Saving changed code without running it removes the old
-screenshot. It is kept as `NAME.png` next to the tape. To get a better one, open the program, let it run,
-close Fuse while it shows something good, and send it again.
+whether it was saved before or after the run. Changed code has no screenshot until it runs. To get a better
+one, open the program, let it run, and close Fuse while it shows something good.
 
-Set it up on the Pi, as the kiosk user. `SAVE` only fills `~/tapes`, and screenshots only appear, when Fuse
+**The Spectrum needs a connection.** Without one, the menu says so and can't open programs, and tries again every
+5 seconds. What he saves then waits in memory and is stored once the connection is back, but **it is lost if the
+Spectrum is switched off before**. The menu says what is not saved yet, and asks before switching off. A
+program that Program Tracker refuses, such as an empty one, isn't kept; the menu says so.
+
+While Fuse runs, its files are in a folder below `$XDG_RUNTIME_DIR`, which is in memory and which the login on
+the console sets. Without that variable, the menu doesn't start Fuse, so nothing ends up on the card by
+accident.
+
+Set it up on the Pi, as the kiosk user. Programs are only stored, and screenshots only appear, when Fuse
 was built with [`fuse-savehook.patch`](fuse-savehook.patch) (see below).
 
 ```bash
@@ -224,7 +234,7 @@ sudo install target/release/spectrum-launcher /usr/local/bin/
 
 Then make `~/.bash_profile` start `spectrum-launcher` (see Step 2) and reboot.
 
-To send programs, create a token in Program Tracker under **Settings > Devices** and put it in `~/.env`,
+To connect it, create a token in Program Tracker under **Settings > Devices** and put it in `~/.env`,
 outside the clone, so it can't be committed to this public repo:
 
 ```bash
@@ -237,22 +247,22 @@ PROGRAM_TRACKER_HOST=programs.example.com    # host name only; the connection is
 PROGRAM_TRACKER_TOKEN=paste-the-device-token-here
 ```
 
-Variables already set in the environment win. The menu reads the file for every send, so a change needs no
-restart. Without it, the menu still lists and starts programs, and sent ones wait in the outbox.
+Variables already set in the environment win. The menu reads the file for every request, so a change needs no
+restart. Without it, the menu can only start an empty Spectrum, and says what is missing.
 
 #### Storing programs from files
 
 `spectrum-launcher save` stores tapes and `.bas` listings in Program Tracker, with the same settings as the menu:
 
 ```bash
-spectrum-launcher save ~/tapes/*.tzx programs/06-ratespiel.bas
+spectrum-launcher save programs/06-ratespiel.bas ~/old-tapes/*.tzx
 ```
 
 Each program is named after its file, without the extension, and gets the `NAME.png` next to it as its
 screenshot if there is one. Storing a name again adds a version there, or changes nothing if the listing is
-still the same. Unlike sending with **S**, it doesn't mark the program as a favorite, so the web app doesn't
-show a new one. The command says what became of each file. A wrong file doesn't stop the others, but a missing
-connection or a wrong token does. After fixing it, run the same command again.
+still the same. A new program is no favorite, so the web app doesn't show it until it is marked with **F**. The
+command says what became of each file. A wrong file doesn't stop the others, but a missing connection or a
+wrong token does. After fixing it, run the same command again.
 
 #### Fuse with the patch
 
@@ -270,8 +280,8 @@ patch -p0 < ~/zx-spectrum/fuse-savehook.patch
 make -j4 && sudo make install
 ```
 
-To go back: `sudo cp /usr/local/bin/fuse.before /usr/local/bin/fuse`. The menu also works with a Fuse that
-writes no screenshots.
+To go back: `sudo cp /usr/local/bin/fuse.before /usr/local/bin/fuse`. With a Fuse without the patch, the menu
+still opens programs, but nothing he saves is stored.
 
 `--with-sdl` is right for 1.9.0, where it means SDL 2. There, `--with-sdl2` gives only a warning and builds the
 X11 interface, which can't start without a desktop. Fuse 1.8.0 is the other way round: it needs `--with-sdl2`.

@@ -1,67 +1,124 @@
 //! The fullscreen menu shown on the Spectrum's screen. Its texts are German.
 
-use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Margin};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::basic::{Kind, Piece};
-use crate::outbox::{Outbox, Outcome};
+use crate::basic::{self, Kind, Piece};
+use crate::library::{Library, Mark, News, Shared};
+use crate::session;
 use crate::stripes::{self, Stripes};
-use crate::{basic, program_name, screenshot, settings, tape};
+use crate::tracker::{Problem, StoredProgram, Tracker};
 
-enum Item {
+enum Item<'a> {
     New,
-    Program {
-        path: PathBuf,
-        name: String,
-        /// `None` without a readable BASIC program.
-        listing: Option<Vec<Vec<Piece>>>,
-    },
+    Program(&'a StoredProgram),
     ShutDown,
 }
 
-struct Menu {
-    tapes: PathBuf,
-    outbox: Arc<Outbox>,
-    items: Vec<Item>,
-    list: ListState,
-    status: String,
-    sending: bool,
-    results: (Sender<String>, Receiver<String>),
+/// What is selected, also while the programs are loading and can't be shown.
+#[derive(Clone, Debug, PartialEq)]
+enum Selected {
+    New,
+    /// By its ID, so it stays selected when others appear before it.
+    Program(String),
+    ShutDown,
 }
 
-pub fn run(tapes: PathBuf) -> Result<()> {
-    std::fs::create_dir_all(&tapes)?;
-    let mut menu = Menu::new(tapes)?;
+/// What a key asks for that the menu can't do by itself.
+#[derive(Debug, PartialEq)]
+enum Action {
+    Nothing,
+    /// Start Fuse with this program, or with an empty Spectrum.
+    Play(Option<StoredProgram>),
+    ShutDown,
+    Quit,
+}
 
-    // Deliver anything that was sent while offline.
-    let (outbox, results) = (menu.outbox.clone(), menu.results.0.clone());
-    std::thread::spawn(move || {
-        let status = report(None, &outbox.deliver());
-        if !status.is_empty() {
-            let _ = results.send(status);
-        }
-    });
+struct Menu {
+    selected: Selected,
+    /// What the last key did, or what happened since.
+    message: String,
+    /// He chose to switch off although programs would be lost.
+    warned: bool,
+}
 
+pub fn run(tracker: Tracker) -> Result<()> {
+    let shared = Shared::start(tracker);
     let mut terminal = ratatui::init();
-    stripes::set_console_palette()?;
-    let result = menu.show(&mut terminal);
+    let result = stripes::set_console_palette()
+        .map_err(Into::into)
+        .and_then(|()| show(&mut Menu::new(), &shared, &mut terminal));
     ratatui::restore();
     result
 }
 
-fn read_listing(path: &Path) -> Result<Vec<Vec<Piece>>> {
-    basic::to_lines(&tape::read_program(&crate::read(path)?)?)
+fn show(menu: &mut Menu, shared: &Shared, terminal: &mut DefaultTerminal) -> Result<()> {
+    loop {
+        {
+            let mut library = shared.lock();
+            menu.hear(library.take_news());
+            terminal.draw(|frame| menu.draw(frame, &library))?;
+        }
+        if !event::poll(Duration::from_millis(200))? {
+            continue;
+        }
+        let Event::Key(key) = event::read()? else { continue };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        match shared.update(|library| menu.press(key, library)) {
+            Action::Nothing => {}
+            Action::Play(program) => {
+                menu.message = play(shared, terminal, program.as_ref())?;
+                shared.update(Library::reload);
+            }
+            Action::ShutDown => menu.message = shut_down(),
+            Action::Quit => return Ok(()),
+        }
+    }
+}
+
+/// Hands the screen to Fuse until it is closed. Returns what he has to know.
+fn play(
+    shared: &Shared,
+    terminal: &mut DefaultTerminal,
+    open: Option<&StoredProgram>,
+) -> Result<String> {
+    let programs = shared.lock().programs().unwrap_or_default().to_vec();
+    ratatui::restore();
+    let played = session::play(&programs, open, |change| {
+        shared.update(|library| library.store(change));
+    });
+    *terminal = ratatui::init();
+    stripes::set_console_palette()?;
+    // Keys pressed inside Fuse also reach the console; drop them.
+    while event::poll(Duration::ZERO)? {
+        event::read()?;
+    }
+    Ok(match played {
+        Ok(not_basic) => not_basic.iter().map(|name| not_stored(name)).collect::<Vec<_>>().join(" "),
+        Err(_) => "Ich kann Fuse nicht starten.".into(),
+    })
+}
+
+fn not_stored(name: &str) -> String {
+    format!("{name} ist kein BASIC-Programm und wurde nicht gespeichert.")
+}
+
+fn shut_down() -> String {
+    let result = Command::new("sudo").args(["-n", "systemctl", "poweroff"]).output();
+    match result {
+        Ok(output) if output.status.success() => "Tschüss!".into(),
+        _ => "Ich kann den Spectrum nicht ausschalten.".into(),
+    }
 }
 
 fn coloured(listing: &[Vec<Piece>]) -> Text<'static> {
@@ -80,171 +137,173 @@ fn colour(kind: Kind) -> Color {
     }
 }
 
-/// Says what happened to the program just sent. Others that were waiting are
-/// only mentioned when they will not be tried again.
-pub fn report(sent: Option<&str>, outcomes: &[(String, Outcome)]) -> String {
-    let sentences: Vec<String> = outcomes
-        .iter()
-        .filter(|(name, outcome)| {
-            Some(name.as_str()) == sent || matches!(outcome, Outcome::Refused | Outcome::Unreadable)
-        })
-        .map(|(name, outcome)| match outcome {
-            Outcome::Sent => format!("{name} wurde gesendet!"),
-            Outcome::Refused => format!("Program Tracker nimmt {name} nicht an."),
-            Outcome::Unreadable => cannot_send(name),
-            Outcome::NoConnection => format!("Keine Verbindung. {name} wird später gesendet."),
-            Outcome::TokenNotAccepted => {
-                "Der Spectrum ist nicht mit Program Tracker verbunden. Frag einen Erwachsenen."
-                    .into()
-            }
-            Outcome::NotSetUp(reason) => format!("Frag einen Erwachsenen: {reason}."),
-            Outcome::ServerProblem(status) => {
-                format!("Program Tracker hat ein Problem ({status}). {name} wird später gesendet.")
-            }
-        })
-        .collect();
-    sentences.join(" ")
+/// Says why Program Tracker can't be used at the moment.
+pub fn explain(problem: &Problem) -> String {
+    match problem {
+        Problem::NoConnection => {
+            "Keine Verbindung. Ich kann gerade keine Programme zeigen oder speichern.".into()
+        }
+        Problem::TokenNotAccepted => {
+            "Der Spectrum ist nicht mit Program Tracker verbunden. Frag einen Erwachsenen.".into()
+        }
+        Problem::NotSetUp(reason) => format!("Frag einen Erwachsenen: {reason}."),
+        Problem::Unexpected(status) => {
+            format!("Program Tracker hat ein Problem ({status}). Ich versuche es gleich noch einmal.")
+        }
+        Problem::Refused(_) => {
+            "Program Tracker hat ein Problem. Ich versuche es gleich noch einmal.".into()
+        }
+    }
 }
 
-fn cannot_send(name: &str) -> String {
-    format!("Ich kann {name} nicht senden.")
+/// Says how it stands with his programs, as long as something is not as it should be.
+fn state(library: &Library) -> Vec<String> {
+    let unsaved = match library.unsaved()[..] {
+        [] => None,
+        [name] => Some(format!("{name} ist noch nicht gespeichert. Lass den Spectrum an!")),
+        ref names => Some(format!(
+            "{} Programme sind noch nicht gespeichert. Lass den Spectrum an!",
+            names.len()
+        )),
+    };
+    let problem = library.problem().map(explain);
+    if unsaved.is_none() && problem.is_none() && library.programs().is_none() {
+        return vec!["Die Programme werden geladen ...".into()];
+    }
+    problem.into_iter().chain(unsaved).collect()
+}
+
+/// Says what would be lost by switching off now.
+fn warning(unsaved: &[&str]) -> String {
+    let lost = match unsaved {
+        [name] => format!("{name} geht"),
+        names => format!("{} Programme gehen", names.len()),
+    };
+    format!("{lost} dann verloren! Trotzdem ausschalten? Drück noch einmal Enter.")
+}
+
+fn tell(news: News) -> String {
+    match news {
+        News::Refused(name) => format!("Program Tracker nimmt {name} nicht an."),
+        News::Marked(Mark { name, favorite: true, .. }) => format!("{name} ist jetzt ein Favorit!"),
+        News::Marked(Mark { name, .. }) => format!("{name} ist kein Favorit mehr."),
+        News::NotMarked(Problem::NoConnection) => {
+            "Das hat nicht geklappt. Es gibt keine Verbindung.".into()
+        }
+        News::NotMarked(_) => "Das hat nicht geklappt. Frag einen Erwachsenen.".into(),
+    }
+}
+
+fn items(library: &Library) -> Vec<Item<'_>> {
+    let programs = library.programs().unwrap_or_default().iter().map(Item::Program);
+    std::iter::once(Item::New).chain(programs).chain([Item::ShutDown]).collect()
+}
+
+impl Item<'_> {
+    fn is(&self, selected: &Selected) -> bool {
+        match (self, selected) {
+            (Self::New, Selected::New) | (Self::ShutDown, Selected::ShutDown) => true,
+            (Self::Program(program), Selected::Program(id)) => program.id == *id,
+            _ => false,
+        }
+    }
+
+    fn to_selected(&self) -> Selected {
+        match self {
+            Self::New => Selected::New,
+            Self::Program(program) => Selected::Program(program.id.clone()),
+            Self::ShutDown => Selected::ShutDown,
+        }
+    }
 }
 
 impl Menu {
-    fn new(tapes: PathBuf) -> Result<Self> {
-        let mut menu = Self {
-            outbox: Arc::new(Outbox::new(tapes.join(".outbox"), settings::load)),
-            tapes,
-            items: Vec::new(),
-            list: ListState::default().with_selected(Some(0)),
-            status: String::new(),
-            sending: false,
-            results: channel(),
-        };
-        menu.reload()?;
-        Ok(menu)
+    fn new() -> Self {
+        Self { selected: Selected::New, message: String::new(), warned: false }
     }
 
-    fn show(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        loop {
-            if let Ok(status) = self.results.1.try_recv() {
-                self.status = status;
-                self.sending = false;
-            }
-            terminal.draw(|frame| self.draw(frame))?;
-            if !event::poll(Duration::from_millis(200))? {
-                continue;
-            }
-            let Event::Key(key) = event::read()? else { continue };
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            match key.code {
-                KeyCode::Up => self.list.select_previous(),
-                KeyCode::Down => self.list.select_next(),
-                KeyCode::Enter => self.open(terminal)?,
-                KeyCode::Char('s' | 'S') => self.send(),
-                // A way out for grown-ups.
-                KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => return Ok(()),
-                _ => {}
-            }
+    /// Where the selected item is, or the first one while it isn't there.
+    fn index(&self, items: &[Item]) -> usize {
+        items.iter().position(|item| item.is(&self.selected)).unwrap_or(0)
+    }
+
+    fn hear(&mut self, news: Vec<News>) {
+        if !news.is_empty() {
+            self.message = news.into_iter().map(tell).collect::<Vec<_>>().join(" ");
         }
     }
 
-    fn selected(&self) -> &Item {
-        // The list may point past the end until it is drawn.
-        let last = self.items.len() - 1;
-        &self.items[self.list.selected().unwrap_or(0).min(last)]
+    fn press(&mut self, key: KeyEvent, library: &mut Library) -> Action {
+        let warned = std::mem::take(&mut self.warned);
+        match key.code {
+            KeyCode::Up => self.step(library, |index| index.saturating_sub(1)),
+            KeyCode::Down => self.step(library, |index| index + 1),
+            KeyCode::Enter => return self.choose(library, warned),
+            KeyCode::Char('f' | 'F') => self.toggle_favorite(library),
+            // A way out for grown-ups.
+            KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => return Action::Quit,
+            _ => {}
+        }
+        Action::Nothing
     }
 
-    fn open(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        let tape = match self.selected() {
-            Item::New => None,
-            Item::Program { path, .. } => Some(path.clone()),
+    fn step(&mut self, library: &Library, to: impl Fn(usize) -> usize) {
+        let items = items(library);
+        let index = to(self.index(&items)).min(items.len() - 1);
+        self.selected = items[index].to_selected();
+        self.message.clear();
+    }
+
+    fn choose(&mut self, library: &Library, warned: bool) -> Action {
+        let items = items(library);
+        self.message.clear();
+        match items[self.index(&items)] {
+            Item::New => Action::Play(None),
+            Item::Program(program) if session::bytes_of(program).is_err() => {
+                self.message = format!("Ich kann {} nicht öffnen.", program.name);
+                Action::Nothing
+            }
+            Item::Program(program) => Action::Play(Some(program.clone())),
             Item::ShutDown => {
-                let result = Command::new("sudo").args(["-n", "systemctl", "poweroff"]).output();
-                self.status = match result {
-                    Ok(output) if output.status.success() => "Tschüss!".into(),
-                    _ => "Ich kann den Spectrum nicht ausschalten.".into(),
-                };
-                return Ok(());
+                if library.unsaved().is_empty() || warned {
+                    return Action::ShutDown;
+                }
+                self.warned = true;
+                Action::Nothing
             }
-        };
-        self.status = match self.start_fuse(terminal, tape.as_deref())? {
-            Ok(()) => String::new(),
-            Err(_) => "Ich kann Fuse nicht starten.".into(),
-        };
-        self.reload()
+        }
     }
 
-    /// Hands the screen to Fuse until it is closed.
-    fn start_fuse(
-        &self,
-        terminal: &mut DefaultTerminal,
-        tape: Option<&Path>,
-    ) -> Result<std::io::Result<()>> {
-        let mut fuse = crate::fuse();
-        fuse.args(["--full-screen", "--no-statusbar"])
-            // Tells the patched Fuse where SAVE "name" and the screens of runs go.
-            .env("FUSE_SAVE_DIR", &self.tapes);
-        if let Some(tape) = tape {
-            fuse.arg("--tape").arg(tape);
-        }
-        let session = screenshot::Session::start(&self.tapes);
-        ratatui::restore();
-        let status = fuse.status();
-        // Without a screenshot, the program can still be started and sent.
-        let _ = session.and_then(screenshot::Session::finish);
-        *terminal = ratatui::init();
-        stripes::set_console_palette()?;
-        // Keys pressed inside Fuse also reach the console; drop them.
-        while event::poll(Duration::ZERO)? {
-            event::read()?;
-        }
-        Ok(status.map(|_| ()))
-    }
-
-    fn send(&mut self) {
-        let Item::Program { name, path, .. } = self.selected() else {
-            self.status = "Wähle zuerst eins von deinen Programmen.".into();
+    fn toggle_favorite(&mut self, library: &mut Library) {
+        let items = items(library);
+        let Item::Program(program) = items[self.index(&items)] else {
+            self.message = "Wähle zuerst eins von deinen Programmen.".into();
             return;
         };
-        if self.sending {
-            return;
-        }
-        let name = name.clone();
-        let Ok(program) = crate::read_program(path) else {
-            self.status = cannot_send(&name);
-            return;
+        let mark = Mark {
+            id: program.id.clone(),
+            name: program.name.clone(),
+            favorite: !program.favorite,
         };
-        self.status = format!("{name} wird gesendet ...");
-        self.sending = true;
-        let (outbox, results) = (self.outbox.clone(), self.results.0.clone());
-        std::thread::spawn(move || {
-            let _ = results.send(match outbox.send(&program) {
-                Ok(outcomes) => report(Some(&name), &outcomes),
-                Err(_) => cannot_send(&name),
-            });
-        });
+        self.message = "Einen Moment ...".into();
+        library.mark(mark);
     }
 
-    fn reload(&mut self) -> Result<()> {
-        let tapes = crate::tapes(&self.tapes)?;
-        self.items = vec![Item::New];
-        self.items.extend(tapes.into_iter().map(|path| Item::Program {
-            name: program_name(&path),
-            listing: read_listing(&path).ok(),
-            path,
-        }));
-        self.items.push(Item::ShutDown);
-        Ok(())
+    /// What the last key did, or what the next one would do.
+    fn message(&self, library: &Library) -> String {
+        match library.unsaved()[..] {
+            // Not kept as text, because they can be stored in the meantime.
+            ref unsaved @ [_, ..] if self.warned => warning(unsaved),
+            _ => self.message.clone(),
+        }
     }
 
-    fn draw(&mut self, frame: &mut Frame) {
+    fn draw(&self, frame: &mut Frame, library: &Library) {
         let [header, main, status, help] = Layout::vertical([
             Constraint::Length(4),
             Constraint::Fill(1),
-            Constraint::Length(1),
+            // Two for the state and one for the message.
+            Constraint::Length(3),
             Constraint::Length(1),
         ])
         .areas(frame.area());
@@ -255,26 +314,22 @@ impl Menu {
         let title = Span::from("ZX Spectrum").bold().white();
         frame.render_widget(title, header.inner(Margin::new(2, 1)));
 
-        let names = self.items.iter().map(|item| match item {
+        let items = items(library);
+        let index = self.index(&items);
+        let names = items.iter().map(|item| match item {
             Item::New => "Neues Programm",
-            Item::Program { name, .. } => name,
+            Item::Program(program) => &program.name,
             Item::ShutDown => "Ausschalten",
         });
         let list = List::new(names)
             .block(Block::bordered().title(" Programme "))
             .highlight_symbol("> ")
             .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
-        frame.render_stateful_widget(list, left, &mut self.list);
+        frame.render_stateful_widget(list, left, &mut ListState::default().with_selected(Some(index)));
 
-        let (title, text) = match self.selected() {
+        let (title, text) = match items[index] {
             Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum.".into()),
-            Item::Program { name, listing, .. } => (
-                name.as_str(),
-                listing.as_deref().map_or_else(
-                    || "Das Programm auf dieser Kassette kann ich nicht lesen.".into(),
-                    coloured,
-                ),
-            ),
+            Item::Program(program) => (program.name.as_str(), listing(program)),
             Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus.".into()),
         };
         let preview = Paragraph::new(text)
@@ -282,30 +337,78 @@ impl Menu {
             .block(Block::bordered().title(format!(" {title} ")));
         frame.render_widget(preview, right);
 
-        frame.render_widget(Line::from(self.status.as_str()).bold().fg(stripes::YELLOW), status);
+        let lines = state(library).into_iter().chain([self.message(library)]).map(Line::from);
+        frame.render_widget(Text::from_iter(lines).bold().fg(stripes::YELLOW), status);
         frame.render_widget(
-            Line::from("Hoch/Runter: wählen   Enter: starten   S: senden   (F10 in Fuse: zurück)"),
+            Line::from("Hoch/Runter: wählen   Enter: starten   F: Favorit   (F10 in Fuse: zurück)"),
             help,
         );
     }
+}
+
+/// The listing in color, or without if it isn't BASIC the Spectrum knows.
+fn listing(program: &StoredProgram) -> Text<'static> {
+    session::bytes_of(program)
+        .and_then(|bytes| basic::to_lines(&bytes))
+        .map_or_else(|_| program.listing.clone().into(), |lines| coloured(&lines))
 }
 
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
 
     use super::*;
+    use crate::library::Change;
+    use crate::tracker::Program;
 
-    /// What the screen shows with 80 columns when this item is selected.
-    fn screen(menu: &mut Menu, selected: usize) -> String {
-        menu.list.select(Some(selected));
-        let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
-        terminal.draw(|frame| menu.draw(frame)).unwrap();
-        terminal.backend().to_string()
+    fn stored(name: &str, listing: &str) -> StoredProgram {
+        StoredProgram {
+            id: format!("id of {name}"),
+            name: name.into(),
+            favorite: false,
+            listing: listing.into(),
+            tape: None,
+        }
     }
 
-    fn assert_shows(screen: &str, texts: &[&str]) {
+    fn loaded(names: &[&str]) -> Library {
+        let mut library = Library::default();
+        library.answer(Ok(Some(names.iter().map(|name| stored(name, "10 CLS\n")).collect())));
+        library
+    }
+
+    /// A program saved in Fuse, which was closed afterwards.
+    fn save(library: &mut Library, name: &str) {
+        library.store(Change::Saved(Program {
+            name: name.into(),
+            listing: "10 CLS\n".into(),
+            tape: Vec::new(),
+            screenshot: None,
+        }));
+        library.reload();
+    }
+
+    fn press(menu: &mut Menu, library: &mut Library, code: KeyCode) -> Action {
+        menu.press(code.into(), library)
+    }
+
+    fn drawn(menu: &Menu, library: &Library) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
+        terminal.draw(|frame| menu.draw(frame, library)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Checks what the screen shows with 80 columns.
+    fn assert_shows(menu: &Menu, library: &Library, texts: &[&str]) {
+        let buffer = drawn(menu, library);
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(80)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let screen = rows.join("\n");
         for text in texts {
             assert!(screen.contains(text), "{text} is not in\n{screen}");
         }
@@ -313,55 +416,38 @@ mod tests {
 
     #[test]
     fn every_screen_is_german() {
-        let tapes = std::env::temp_dir().join(format!("spectrum-menu-{}", std::process::id()));
-        std::fs::create_dir_all(&tapes).unwrap();
-        std::fs::write(tapes.join("kaputt.tap"), "x").unwrap();
-        let mut menu = Menu::new(tapes.clone()).unwrap();
-        std::fs::remove_dir_all(tapes).unwrap();
-
-        let new = screen(&mut menu, 0);
+        let mut library = loaded(&["summe"]);
+        let mut menu = Menu::new();
         assert_shows(
-            &new,
-            &[" Programme ", " Neues Programm ", "Starte mit einem leeren Spectrum."],
+            &menu,
+            &library,
+            &[
+                " Programme ",
+                " Neues Programm ",
+                "Starte mit einem leeren Spectrum.",
+                "Hoch/Runter: wählen   Enter: starten   F: Favorit   (F10 in Fuse: zurück)",
+            ],
         );
-        assert_shows(
-            &new,
-            &["Hoch/Runter: wählen   Enter: starten   S: senden   (F10 in Fuse: zurück)"],
-        );
-        // Wrapped, because the listing is only as wide as the right side.
-        assert_shows(&screen(&mut menu, 1), &["Das Programm auf dieser Kassette kann ich nicht"]);
-        assert_shows(&screen(&mut menu, 2), &[" Ausschalten ", "Schalte den Spectrum aus."]);
-
-        menu.list.select(Some(0));
-        menu.send();
-        assert_shows(&screen(&mut menu, 0), &["Wähle zuerst eins von deinen Programmen."]);
-        menu.list.select(Some(1));
-        menu.send();
-        assert_shows(&screen(&mut menu, 1), &["Ich kann kaputt nicht senden."]);
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_shows(&menu, &library, &["> summe", " summe ", "10 CLS"]);
+        press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_shows(&menu, &library, &["> Ausschalten", "Schalte den Spectrum aus."]);
     }
 
     #[test]
     fn colours_the_listing() {
-        let tapes = std::env::temp_dir().join(format!("spectrum-colours-{}", std::process::id()));
-        std::fs::create_dir_all(&tapes).unwrap();
         // The string is too long for one row, so it goes on in the next.
         let text = format!("10 PRINT \"{}\";a;5\n20 REM zu", "x".repeat(60));
-        let program = basic::from_text(&text).unwrap();
-        let tap = tape::write_tap("bunt", &program.bytes, program.first_line).unwrap();
-        std::fs::write(tapes.join("bunt.tap"), tap).unwrap();
-        let mut menu = Menu::new(tapes.clone()).unwrap();
-        std::fs::remove_dir_all(tapes).unwrap();
-
-        menu.list.select(Some(1));
-        let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
-        terminal.draw(|frame| menu.draw(frame)).unwrap();
-        let shown: Vec<(&str, Color)> = terminal
-            .backend()
-            .buffer()
+        let mut library = Library::default();
+        library.answer(Ok(Some(vec![stored("bunt", &text)])));
+        let menu = Menu { selected: Selected::Program("id of bunt".into()), ..Menu::new() };
+        let buffer = drawn(&menu, &library);
+        let shown: Vec<(&str, Color)> = buffer
             .content()
             .chunks(80)
             .skip(5) // the header and the top border
-            .take(17)
+            .take(15)
             .flat_map(|row| &row[31..79])
             .filter(|cell| cell.symbol() != " ")
             .map(|cell| (cell.symbol(), cell.fg))
@@ -388,43 +474,152 @@ mod tests {
     }
 
     #[test]
-    fn says_what_happened_in_one_german_line() {
-        // As long as a name can be on the Spectrum.
-        let name = "ratespiel2";
-        for (outcome, expected) in [
-            (Outcome::Sent, "ratespiel2 wurde gesendet!"),
-            (Outcome::Refused, "Program Tracker nimmt ratespiel2 nicht an."),
-            (Outcome::Unreadable, "Ich kann ratespiel2 nicht senden."),
-            (Outcome::NoConnection, "Keine Verbindung. ratespiel2 wird später gesendet."),
-            (
-                Outcome::TokenNotAccepted,
-                "Der Spectrum ist nicht mit Program Tracker verbunden. Frag einen Erwachsenen.",
-            ),
-            (
-                Outcome::NotSetUp("PROGRAM_TRACKER_TOKEN fehlt in ~/.env".into()),
-                "Frag einen Erwachsenen: PROGRAM_TRACKER_TOKEN fehlt in ~/.env.",
-            ),
-            (
-                Outcome::ServerProblem(503),
-                "Program Tracker hat ein Problem (503). ratespiel2 wird später gesendet.",
-            ),
+    fn opens_the_selected_program() {
+        let mut library = loaded(&["eins", "zwei"]);
+        let mut menu = Menu::new();
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(None));
+        press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
+        let zwei = stored("zwei", "10 CLS\n");
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(Some(zwei)));
+    }
+
+    #[test]
+    fn a_program_that_is_no_basic_is_shown_but_not_opened() {
+        let mut library = Library::default();
+        library.answer(Ok(Some(vec![stored("fremd", "print(1)")])));
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
+        assert_shows(&menu, &library, &["print(1)", "Ich kann fremd nicht öffnen."]);
+    }
+
+    #[test]
+    fn connection_comes_back() {
+        let mut library = Library::default();
+        let mut menu = Menu::new();
+        assert_shows(&menu, &library, &["Die Programme werden geladen ..."]);
+
+        library.answer(Err(Problem::NoConnection));
+        assert_shows(
+            &menu,
+            &library,
+            &[
+                "Keine Verbindung. Ich kann gerade keine Programme zeigen oder speichern.",
+                "Neues Programm",
+                "Ausschalten",
+            ],
+        );
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(None));
+
+        library.answer(Ok(Some(vec![stored("summe", "10 CLS\n")])));
+        assert_shows(&menu, &library, &["summe"]);
+        assert_eq!(state(&library), [""; 0]);
+    }
+
+    #[test]
+    fn loading_again_never_moves_the_selection_to_switching_off() {
+        let mut library = loaded(&["eins", "zwei"]);
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
+        library.reload();
+        assert_shows(&menu, &library, &["> Neues Programm"]);
+        library.answer(Ok(Some(
+            ["drei", "eins", "zwei"].map(|name| stored(name, "10 CLS\n")).into(),
+        )));
+        assert_shows(&menu, &library, &["> zwei"]);
+    }
+
+    #[test]
+    fn switching_off_too_early() {
+        let mut library = loaded(&[]);
+        save(&mut library, "zaehlen");
+        library.answer(Err(Problem::NoConnection));
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_shows(
+            &menu,
+            &library,
+            &["Keine Verbindung.", "zaehlen ist noch nicht gespeichert. Lass den Spectrum an!"],
+        );
+
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
+        assert_shows(&menu, &library, &["zaehlen geht dann verloren!"]);
+        // Another key takes it back.
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::ShutDown);
+    }
+
+    #[test]
+    fn the_warning_goes_away_once_everything_is_stored() {
+        let mut library = loaded(&[]);
+        save(&mut library, "zaehlen");
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Enter);
+        assert_eq!(menu.message(&library), warning(&["zaehlen"]));
+        library.answer(Ok(None));
+        assert_eq!(menu.message(&library), "");
+    }
+
+    #[test]
+    fn switches_off_at_once_when_everything_is_stored() {
+        let mut library = loaded(&[]);
+        save(&mut library, "zaehlen");
+        library.answer(Ok(None));
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::ShutDown);
+    }
+
+    #[test]
+    fn f_marks_and_removes_the_mark() {
+        let mut library = loaded(&["zaehlen"]);
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Char('f'));
+        assert_shows(&menu, &library, &["Wähle zuerst eins von deinen Programmen."]);
+
+        press(&mut menu, &mut library, KeyCode::Down);
+        for (answer, expected) in [
+            (Ok(None), "zaehlen ist jetzt ein Favorit!"),
+            (Err(Problem::NoConnection), "Das hat nicht geklappt. Es gibt keine Verbindung."),
+            (Ok(None), "zaehlen ist kein Favorit mehr."),
         ] {
-            let sentence = report(Some(name), &[(name.into(), outcome)]);
-            assert_eq!(sentence, expected);
-            assert!(sentence.chars().count() <= 80, "{sentence}");
+            press(&mut menu, &mut library, KeyCode::Char('f'));
+            library.answer(answer);
+            menu.hear(library.take_news());
+            assert_shows(&menu, &library, &["> zaehlen", expected]);
         }
     }
 
     #[test]
-    fn mentions_others_only_when_they_are_dropped() {
-        let outcomes = [
-            ("eins".into(), Outcome::Refused),
-            ("zwei".into(), Outcome::Unreadable),
-            ("drei".into(), Outcome::Sent),
-        ];
-        assert_eq!(
-            report(None, &outcomes),
-            "Program Tracker nimmt eins nicht an. Ich kann zwei nicht senden."
-        );
+    fn every_sentence_fits_in_one_line() {
+        // As long as a name can be on the Spectrum.
+        let name = "ratespiel2";
+        let mut one = loaded(&[]);
+        save(&mut one, name);
+        let mut many = loaded(&[]);
+        for number in 10..30 {
+            save(&mut many, &number.to_string());
+        }
+        let mark = |favorite| News::Marked(Mark { id: String::new(), name: name.into(), favorite });
+        let sentences = [state(&one), state(&many)].into_iter().flatten().chain([
+            explain(&Problem::NoConnection),
+            explain(&Problem::TokenNotAccepted),
+            explain(&Problem::Unexpected(503)),
+            warning(&one.unsaved()),
+            warning(&many.unsaved()),
+            not_stored(name),
+            tell(News::Refused(name.into())),
+            tell(mark(true)),
+            tell(mark(false)),
+            tell(News::NotMarked(Problem::NoConnection)),
+            tell(News::NotMarked(Problem::TokenNotAccepted)),
+        ]);
+        for sentence in sentences {
+            assert!(sentence.chars().count() <= 80, "{sentence}");
+        }
     }
 }

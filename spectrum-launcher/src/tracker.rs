@@ -29,7 +29,7 @@ pub struct Program {
 
 impl Program {
     /// The request that saves it.
-    pub fn to_json(&self) -> String {
+    fn to_json(&self) -> String {
         let mut request = serde_json::json!({
             "name": self.name,
             "language": "sinclair-basic",
@@ -44,7 +44,7 @@ impl Program {
 }
 
 /// A program as Program Tracker has it, with its latest version.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct StoredProgram {
     pub id: String,
     pub name: String,
@@ -56,7 +56,7 @@ pub struct StoredProgram {
 }
 
 /// Why Program Tracker did not do what it was asked.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
     /// The program itself is wrong, for this reason. Trying again can't help.
     Refused(String),
@@ -80,7 +80,6 @@ impl Tracker {
     }
 
     /// Every program by name, favorite or not.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the menu will list them"))]
     pub fn programs(&self) -> Result<Vec<StoredProgram>, Problem> {
         let (status, body) = self.request("GET", PROGRAMS, ())?;
         serde_json::from_slice(&body).map_err(|_| Problem::Unexpected(status))
@@ -93,7 +92,6 @@ impl Tracker {
     }
 
     /// Decides whether the owner of Program Tracker sees the program.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the menu will mark them"))]
     pub fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), Problem> {
         let mark = serde_json::json!({ "id": id, "favorite": favorite });
         self.request("PUT", FAVORITE, mark.to_string())?;
@@ -157,7 +155,7 @@ fn from_base64<'de, D: Deserializer<'de>>(json: D) -> Result<Option<Vec<u8>>, D:
         .transpose()
 }
 
-pub fn agent(https_only: bool) -> Agent {
+fn agent(https_only: bool) -> Agent {
     Agent::config_builder()
         .https_only(https_only)
         .http_status_as_error(false)
