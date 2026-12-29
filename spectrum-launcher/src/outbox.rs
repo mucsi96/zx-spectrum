@@ -3,25 +3,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use ureq::Agent;
 
 use crate::settings::Server;
+use crate::tracker::{Program, agent};
 
 const PATH: &str = "/api/device/submissions";
-
-pub struct Program {
-    pub name: String,
-    pub listing: String,
-    /// A TAP file that starts by itself.
-    pub tape: Vec<u8>,
-    /// A PNG the server accepts.
-    pub screenshot: Option<Vec<u8>>,
-}
 
 /// What became of a program in the outbox.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,19 +72,10 @@ impl Outbox {
     /// Writes the request to NAME.json. The name came from a file, so it is
     /// safe as one.
     fn keep(&self, program: &Program) -> std::io::Result<()> {
-        let mut request = serde_json::json!({
-            "name": program.name,
-            "language": "sinclair-basic",
-            "listing": program.listing,
-            "tape": STANDARD.encode(&program.tape),
-        });
-        if let Some(screenshot) = &program.screenshot {
-            request["screenshot"] = STANDARD.encode(screenshot).into();
-        }
         std::fs::create_dir_all(&self.dir)?;
         // The Spectrum may be switched off at any time; never leave half a request.
         let half_written = self.dir.join(format!("{}.tmp", program.name));
-        std::fs::write(&half_written, request.to_string())?;
+        std::fs::write(&half_written, program.to_json())?;
         std::fs::rename(half_written, self.dir.join(format!("{}.json", program.name)))
     }
 
@@ -157,18 +137,6 @@ impl Outbox {
             status => Outcome::ServerProblem(status),
         }
     }
-}
-
-fn agent(https_only: bool) -> Agent {
-    Agent::config_builder()
-        .https_only(https_only)
-        .http_status_as_error(false)
-        // A redirect, for example to a sign-in page, would not have taken the program.
-        .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into()
 }
 
 #[cfg(test)]

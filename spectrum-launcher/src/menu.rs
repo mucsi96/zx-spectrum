@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Margin};
 use ratatui::style::{Color, Style, Stylize};
@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::basic::{Kind, Piece};
-use crate::outbox::{Outbox, Outcome, Program};
+use crate::outbox::{Outbox, Outcome};
 use crate::stripes::{self, Stripes};
 use crate::{basic, program_name, screenshot, settings, tape};
 
@@ -78,17 +78,6 @@ fn colour(kind: Kind) -> Color {
         Kind::LineNumber | Kind::Comment => Color::Gray,
         Kind::Plain => Color::White,
     }
-}
-
-/// Reads a tape into what is sent of it.
-fn read_program(name: &str, path: &Path) -> Result<Program> {
-    let bytes = tape::read_program(&crate::read(path)?)?;
-    Ok(Program {
-        name: name.into(),
-        listing: basic::to_text(&bytes)?,
-        tape: tape::self_starting(name, &bytes).context("cannot make its tape")?,
-        screenshot: screenshot::of(path),
-    })
 }
 
 /// Says what happened to the program just sent. Others that were waiting are
@@ -224,7 +213,7 @@ impl Menu {
             return;
         }
         let name = name.clone();
-        let Ok(program) = read_program(&name, path) else {
+        let Ok(program) = crate::read_program(path) else {
             self.status = cannot_send(&name);
             return;
         };

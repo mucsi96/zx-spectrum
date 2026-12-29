@@ -240,6 +240,20 @@ PROGRAM_TRACKER_TOKEN=paste-the-device-token-here
 Variables already set in the environment win. The menu reads the file for every send, so a change needs no
 restart. Without it, the menu still lists and starts programs, and sent ones wait in the outbox.
 
+#### Storing programs from files
+
+`spectrum-launcher save` stores tapes and `.bas` listings in Program Tracker, with the same settings as the menu:
+
+```bash
+spectrum-launcher save ~/tapes/*.tzx programs/06-ratespiel.bas
+```
+
+Each program is named after its file, without the extension, and gets the `NAME.png` next to it as its
+screenshot if there is one. Storing a name again adds a version there, or changes nothing if the listing is
+still the same. Unlike sending with **S**, it doesn't mark the program as a favorite, so the web app doesn't
+show a new one. The command says what became of each file. A wrong file doesn't stop the others, but a missing
+connection or a wrong token does. After fixing it, run the same command again.
+
 #### Fuse with the patch
 
 Build it from a fresh copy of the source, and keep the installed Fuse to be able to go back. The packages and
