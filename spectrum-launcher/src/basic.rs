@@ -4,6 +4,8 @@
 //! blocks, user-defined graphics -> `\a`..`\u`, backslash -> `\\`, and anything
 //! else (colour codes etc.) -> `\{n}` with the decimal byte value.
 
+use std::fmt::Display;
+
 use anyhow::{Context, Result, bail, ensure};
 
 const FIRST_TOKEN: u8 = 0xa5;
@@ -38,9 +40,32 @@ const BLOCKS: [char; 15] = [
     '▝', '▘', '▀', '▗', '▐', '▚', '▜', '▖', '▞', '▌', '▛', '▄', '▟', '▙', '█',
 ];
 
+/// What a piece of a listing is, so that it can be coloured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    LineNumber,
+    Keyword,
+    String,
+    Number,
+    Comment,
+    Plain,
+}
+
+pub type Piece = (Kind, String);
+
 /// Turns the program area of a tape file into a text listing.
-pub fn to_text(mut program: &[u8]) -> Result<String> {
+pub fn to_text(program: &[u8]) -> Result<String> {
     let mut text = String::new();
+    for line in to_lines(program)? {
+        text.extend(line.into_iter().map(|(_, piece)| piece));
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// The lines of the listing in pieces, which joined together are its text.
+pub fn to_lines(mut program: &[u8]) -> Result<Vec<Vec<Piece>>> {
+    let mut lines = Vec::new();
     while !program.is_empty() {
         ensure!(program.len() >= 4, "the program is cut off");
         let number = u16::from_be_bytes([program[0], program[1]]);
@@ -48,63 +73,104 @@ pub fn to_text(mut program: &[u8]) -> Result<String> {
         let body = program
             .get(4..4 + len)
             .with_context(|| format!("line {number} is cut off"))?;
-        text.push_str(&format!("{number} "));
-        line_to_text(body.strip_suffix(&[NEWLINE]).unwrap_or(body), &mut text);
-        // A keyword at the end, such as STOP, leaves its space behind.
-        if text.ends_with(' ') && body.iter().nth_back(1).is_some_and(|b| *b >= FIRST_TOKEN) {
-            text.pop();
-        }
-        text.push('\n');
+        lines.push(line_to_pieces(number, body));
         program = &program[4 + len..];
     }
-    Ok(text)
+    Ok(lines)
 }
 
-fn line_to_text(body: &[u8], out: &mut String) {
+fn line_to_pieces(number: u16, body: &[u8]) -> Vec<Piece> {
+    let mut line = vec![(Kind::LineNumber, number.to_string()), (Kind::Plain, " ".into())];
+    let body = body.strip_suffix(&[NEWLINE]).unwrap_or(body);
     let (mut in_string, mut in_rem) = (false, false);
+    // The spaces around a keyword are not part of it.
+    let space = |in_rem| if in_rem { Kind::Comment } else { Kind::Plain };
     let mut i = 0;
     while i < body.len() {
         let byte = body[i];
         i += 1;
+        let kind = match byte {
+            _ if in_rem => Kind::Comment,
+            _ if in_string => Kind::String,
+            b'"' => Kind::String,
+            FIRST_TOKEN.. => Kind::Keyword,
+            _ => Kind::Plain,
+        };
         match byte {
-            NUMBER if !in_string && !in_rem => i += 5,
+            NUMBER if !in_string && !in_rem => {
+                split_off_number(&mut line);
+                i += 5;
+            }
             FIRST_TOKEN.. if !in_string => {
                 let word = TOKENS[(byte - FIRST_TOKEN) as usize];
                 let is_word = word.starts_with(|c: char| c.is_ascii_alphabetic());
-                if byte >= FIRST_SPACED_TOKEN && is_word && !out.ends_with(' ') {
-                    out.push(' ');
+                if byte >= FIRST_SPACED_TOKEN && is_word && !ends_with_space(&line) {
+                    push(&mut line, space(in_rem), ' ');
                 }
-                out.push_str(word);
+                push(&mut line, kind, word);
+                in_rem |= byte == REM;
                 // RND, INKEY$ and PI take no argument, so get no space.
                 if byte >= FIRST_TOKEN + 3 && is_word && !word.ends_with('#') {
-                    out.push(' ');
+                    push(&mut line, space(in_rem), ' ');
                 }
-                in_rem |= byte == REM;
             }
             // Colour and position codes are followed by one or two parameters.
             0x10..=0x17 => {
                 let params = if byte >= 0x16 { 2 } else { 1 };
                 let end = (i + params).min(body.len());
                 for b in &body[i - 1..end] {
-                    out.push_str(&format!("\\{{{b}}}"));
+                    push(&mut line, kind, format!("\\{{{b}}}"));
                 }
                 i = end;
             }
-            b'\\' => out.push_str("\\\\"),
-            0x60 => out.push('£'),
-            0x7f => out.push('©'),
+            b'\\' => push(&mut line, kind, "\\\\"),
+            0x60 => push(&mut line, kind, '£'),
+            0x7f => push(&mut line, kind, '©'),
             0x20..=0x7e => {
                 in_string ^= byte == b'"' && !in_rem;
-                out.push(byte as char);
+                push(&mut line, kind, byte as char);
             }
-            0x81..=0x8f => out.push(BLOCKS[(byte - 0x81) as usize]),
-            0x90..=0xa4 => {
-                out.push('\\');
-                out.push((byte - 0x90 + b'a') as char);
-            }
-            _ => out.push_str(&format!("\\{{{byte}}}")),
+            0x81..=0x8f => push(&mut line, kind, BLOCKS[(byte - 0x81) as usize]),
+            0x90..=0xa4 => push(&mut line, kind, format!("\\{}", (byte - 0x90 + b'a') as char)),
+            _ => push(&mut line, kind, format!("\\{{{byte}}}")),
         }
     }
+    // A keyword at the end, such as STOP, leaves its space behind.
+    if ends_with_space(&line) && body.last().is_some_and(|b| *b >= FIRST_TOKEN) {
+        let (kind, mut text) = line.pop().expect("the line ends with a space");
+        text.pop();
+        if !text.is_empty() {
+            line.push((kind, text));
+        }
+    }
+    line
+}
+
+/// Adds text to the last piece, or as a new piece if that has another kind.
+fn push(line: &mut Vec<Piece>, kind: Kind, text: impl Display) {
+    match line.last_mut() {
+        Some((last, piece)) if *last == kind => piece.push_str(&text.to_string()),
+        _ => line.push((kind, text.to_string())),
+    }
+}
+
+fn ends_with_space(line: &[Piece]) -> bool {
+    line.last().is_some_and(|(_, text)| text.ends_with(' '))
+}
+
+/// Makes the number just written its own piece. Without one, as after an
+/// argument of DEF FN, nothing changes.
+fn split_off_number(line: &mut Vec<Piece>) {
+    let Some((Kind::Plain, text)) = line.last_mut() else { return };
+    let is_number = |t: &str| parse_number(t, false).is_ok_and(|(_, len)| len == t.len());
+    let Some((start, _)) = text.char_indices().find(|(i, _)| is_number(&text[*i..])) else {
+        return;
+    };
+    let number = text.split_off(start);
+    if text.is_empty() {
+        line.pop();
+    }
+    line.push((Kind::Number, number));
 }
 
 /// A program as stored on tape, plus the line it should start from.
@@ -351,6 +417,110 @@ mod tests {
             let program = from_text(listing).unwrap();
             assert_eq!(to_text(&program.bytes).unwrap(), listing);
         }
+    }
+
+    #[test]
+    fn tells_the_pieces_of_a_line_apart() {
+        use Kind::*;
+        let cases: [(&str, &[(Kind, &str)]); 14] = [
+            (
+                "10 PRINT \"GO TO 10\";5",
+                &[(LineNumber, "10"), (Keyword, "PRINT"), (String, "\"GO TO 10\""), (Number, "5")],
+            ),
+            ("20 REM PRINT 5", &[(LineNumber, "20"), (Keyword, "REM"), (Comment, " PRINT 5")]),
+            ("20 REM \"a\": TO", &[(LineNumber, "20"), (Keyword, "REM"), (Comment, " \"a\": TO")]),
+            ("20 REM", &[(LineNumber, "20"), (Keyword, "REM")]),
+            ("30 LET a1=7", &[(LineNumber, "30"), (Keyword, "LET"), (Number, "7")]),
+            (
+                "40 LET a=BIN 00111100",
+                &[(LineNumber, "40"), (Keyword, "LET"), (Keyword, "BIN"), (Number, "00111100")],
+            ),
+            (
+                "50 BEEP .5,1.25",
+                &[(LineNumber, "50"), (Keyword, "BEEP"), (Number, ".5"), (Number, "1.25")],
+            ),
+            (
+                "50 PRINT 1e5-2E-3+.5e+2",
+                &[
+                    (LineNumber, "50"),
+                    (Keyword, "PRINT"),
+                    (Number, "1e5"),
+                    (Number, "2E-3"),
+                    (Number, ".5e+2"),
+                ],
+            ),
+            (
+                "60 PRINT \"\\{16}\\{2}▛█ £©\\a\\\\\";\\{17}\\{6}5",
+                &[
+                    (LineNumber, "60"),
+                    (Keyword, "PRINT"),
+                    (String, "\"\\{16}\\{2}▛█ £©\\a\\\\\""),
+                    (Number, "5"),
+                ],
+            ),
+            (
+                "60 PRINT \"sag \"\"TO\"\" 5\"",
+                &[(LineNumber, "60"), (Keyword, "PRINT"), (String, "\"sag \"\"TO\"\" 5\"")],
+            ),
+            (
+                "70 DEF FN a(x,b$)=x+LEN b$+1",
+                &[(LineNumber, "70"), (Keyword, "DEF FN"), (Keyword, "LEN"), (Number, "1")],
+            ),
+            (
+                "80 IF a<>b THEN GO TO 10",
+                &[
+                    (LineNumber, "80"),
+                    (Keyword, "IF"),
+                    (Keyword, "<>"),
+                    (Keyword, "THEN"),
+                    (Keyword, "GO TO"),
+                    (Number, "10"),
+                ],
+            ),
+            (
+                "80 FOR n=1 TO 9: STOP",
+                &[
+                    (LineNumber, "80"),
+                    (Keyword, "FOR"),
+                    (Number, "1"),
+                    (Keyword, "TO"),
+                    (Number, "9"),
+                    (Keyword, "STOP"),
+                ],
+            ),
+            (
+                "90 PRINT INKEY$;PI",
+                &[(LineNumber, "90"), (Keyword, "PRINT"), (Keyword, "INKEY$"), (Keyword, "PI")],
+            ),
+        ];
+        for (listing, expected) in cases {
+            let program = from_text(listing).unwrap().bytes;
+            let lines = to_lines(&program).unwrap();
+            let [line] = lines.as_slice() else { panic!("{listing} is not one line") };
+            let highlighted: Vec<_> = line
+                .iter()
+                .filter(|(kind, _)| *kind != Plain)
+                .map(|(kind, text)| (*kind, text.as_str()))
+                .collect();
+            assert_eq!(highlighted, expected, "{listing}");
+            let joined: std::string::String = line.iter().map(|(_, text)| text.as_str()).collect();
+            assert_eq!(joined, listing);
+            assert_eq!(to_text(&program).unwrap(), format!("{listing}\n"));
+        }
+    }
+
+    #[test]
+    fn keyword_bytes_in_a_comment_belong_to_it() {
+        let print = 0xf5;
+        let program = [0, 10, 4, 0, REM, b'a', print, NEWLINE];
+        let expected = vec![
+            (Kind::LineNumber, "10".into()),
+            (Kind::Plain, " ".into()),
+            (Kind::Keyword, "REM".into()),
+            (Kind::Comment, " a PRINT".into()),
+        ];
+        assert_eq!(to_lines(&program).unwrap(), [expected]);
+        assert_eq!(to_text(&program).unwrap(), "10 REM a PRINT\n");
     }
 
     #[test]
