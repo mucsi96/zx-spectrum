@@ -1,7 +1,7 @@
 //! Where programs are sent: the host name and device token of Program Tracker,
 //! from the environment or else from `~/.env`.
 //!
-//! Errors are shown on the TV, so they are German and never quote a value: it
+//! Errors are shown on the screen, so they are German and never quote a value: it
 //! could be the token.
 
 use std::collections::HashMap;
