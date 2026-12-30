@@ -214,10 +214,11 @@ whether it was saved before or after the run. Changed code has no screenshot unt
 one, open the program, let it run, and close Fuse while it shows something good.
 
 **Aufgaben** (*assignments*) in the menu shows what you wrote for him under *Assignments* in Program Tracker's web
-app, newest first. Up and Down select one, Page Up and Page Down (*Bild hoch*, *Bild runter*) scroll its text, and
-Esc goes back. Headings are bold and yellow, bold text is white, and code is green with its lines and spaces as you
-wrote them. HTML stays text, and a picture is only its description. The console's font lacks `„ “ – …`, so outside
-of code they appear as `" " - ...`. The list is loaded each time he opens it.
+app, newest first. He needs only the arrow keys: Right goes from the list to the text and Left goes back. The one with
+the yellow border is active: in the list, Up and Down select an assignment, and in the text they scroll. Esc goes back
+to the menu. Headings are bold and yellow, bold text is white, and code is green with its lines and spaces as you wrote
+them. HTML stays text, and a picture is only its description. The console's font lacks `„ “ – …`, so outside of code
+they appear as `" " - ...`. The list is loaded each time he opens it.
 
 **The Spectrum needs a connection.** Without one, the menu says so and can't open programs, and tries again every
 5 seconds. What he saves then waits in memory and is stored once the connection is back, but **it is lost if the

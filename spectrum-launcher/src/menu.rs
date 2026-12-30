@@ -380,7 +380,7 @@ impl Menu {
             let before = if item.is_favorite() { mark.clone() } else { "  ".into() };
             Line::from(vec![before, name.into()])
         });
-        draw_list(frame, left, " Programme ", rows, index);
+        draw_list(frame, left, Block::bordered().title(" Programme "), rows, index);
 
         let (title, text) = match items[index] {
             Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum.".into()),
@@ -409,12 +409,12 @@ pub fn columns(area: Rect) -> [Rect; 2] {
 pub fn draw_list<'a>(
     frame: &mut Frame,
     area: Rect,
-    title: &str,
+    block: Block,
     rows: impl IntoIterator<Item = Line<'a>>,
     selected: usize,
 ) {
     let list = List::new(rows)
-        .block(Block::bordered().title(title))
+        .block(block)
         .highlight_symbol("> ")
         .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
     let mut state = ListState::default().with_selected(Some(selected));
