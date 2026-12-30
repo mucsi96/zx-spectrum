@@ -17,7 +17,7 @@ use crate::session;
 use crate::stripes::{self, Stripes};
 use crate::tracker::{Problem, StoredProgram, Tracker};
 
-/// Marks a favorite. Hardly any console font has a star or heart.
+/// Marks a favorite, which the menu calls shared. Hardly any console font has a star or heart.
 const FAVORITE: &str = "♦ ";
 
 enum Item<'a> {
@@ -188,8 +188,8 @@ fn warning(unsaved: &[&str]) -> String {
 fn tell(news: News) -> String {
     match news {
         News::Refused(name) => format!("Program Tracker nimmt {name} nicht an."),
-        News::Marked(Mark { name, favorite: true, .. }) => format!("{name} ist jetzt ein Favorit!"),
-        News::Marked(Mark { name, .. }) => format!("{name} ist kein Favorit mehr."),
+        News::Marked(Mark { name, favorite: true, .. }) => format!("{name} ist jetzt geteilt!"),
+        News::Marked(Mark { name, .. }) => format!("{name} ist nicht mehr geteilt."),
         News::NotMarked(Problem::NoConnection) => {
             "Das hat nicht geklappt. Es gibt keine Verbindung.".into()
         }
@@ -246,7 +246,7 @@ impl Menu {
             KeyCode::Up => self.step(library, |index| index.saturating_sub(1)),
             KeyCode::Down => self.step(library, |index| index + 1),
             KeyCode::Enter => return self.choose(library, warned),
-            KeyCode::Char('f' | 'F') => self.toggle_favorite(library),
+            KeyCode::Char('t' | 'T') => self.toggle_favorite(library),
             // A way out for grown-ups.
             KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => return Action::Quit,
             _ => {}
@@ -355,10 +355,10 @@ impl Menu {
 
         let lines = state(library).into_iter().chain([self.message(library)]).map(Line::from);
         frame.render_widget(Text::from_iter(lines).bold().fg(stripes::YELLOW), status);
-        let f = if favorite { "kein Favorit" } else { "Favorit" };
+        let t = if favorite { "nicht mehr teilen" } else { "teilen" };
         frame.render_widget(
             Line::from(format!(
-                "Hoch/Runter: wählen   Enter: starten   F: {f}   (F10 in Fuse: zurück)"
+                "Hoch/Runter: wählen  Enter: starten  T: {t}  (F10 in Fuse: zurück)"
             )),
             help,
         );
@@ -451,7 +451,7 @@ mod tests {
                 " Programme ",
                 " Neues Programm ",
                 "Starte mit einem leeren Spectrum.",
-                "Hoch/Runter: wählen   Enter: starten   F: Favorit   (F10 in Fuse: zurück)",
+                "Hoch/Runter: wählen  Enter: starten  T: teilen  (F10 in Fuse: zurück)",
             ],
         );
         press(&mut menu, &mut library, KeyCode::Down);
@@ -601,10 +601,10 @@ mod tests {
     }
 
     #[test]
-    fn f_marks_and_removes_the_mark() {
+    fn t_shares_and_stops_sharing() {
         let mut library = loaded(&["zaehlen"]);
         let mut menu = Menu::new();
-        press(&mut menu, &mut library, KeyCode::Char('f'));
+        press(&mut menu, &mut library, KeyCode::Char('t'));
         assert_shows(&menu, &library, &["Wähle zuerst eins von deinen Programmen."]);
 
         press(&mut menu, &mut library, KeyCode::Down);
@@ -612,11 +612,11 @@ mod tests {
         let mut before = ">   zaehlen";
         for (answer, row, message) in [
             (Err(Problem::NoConnection), ">   zaehlen", failed),
-            (Ok(None), "> ♦ zaehlen", "zaehlen ist jetzt ein Favorit!"),
+            (Ok(None), "> ♦ zaehlen", "zaehlen ist jetzt geteilt!"),
             (Err(Problem::NoConnection), "> ♦ zaehlen", failed),
-            (Ok(None), ">   zaehlen", "zaehlen ist kein Favorit mehr."),
+            (Ok(None), ">   zaehlen", "zaehlen ist nicht mehr geteilt."),
         ] {
-            press(&mut menu, &mut library, KeyCode::Char('f'));
+            press(&mut menu, &mut library, KeyCode::Char('t'));
             assert_shows(&menu, &library, &[before, "Einen Moment ..."]);
             library.answer(answer);
             menu.hear(library.take_news());
@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn favorites_have_a_mark_and_names_stay_aligned() {
+    fn shared_programs_have_a_mark_and_names_stay_aligned() {
         let mut library = Library::default();
         let ratespiel = StoredProgram { favorite: true, ..stored("ratespiel", "10 CLS\n") };
         library.answer(Ok(Some(vec![ratespiel, stored("summe", "10 CLS\n")])));
@@ -639,7 +639,7 @@ mod tests {
                 "│  ♦ ratespiel ",
                 "│    summe ",
                 "│    Ausschalten ",
-                "F: Favorit ",
+                "T: teilen ",
             ],
         );
         assert_eq!(mark_colours(&menu, &library), [(stripes::YELLOW, Color::Reset)]);
@@ -648,7 +648,7 @@ mod tests {
         assert_shows(
             &menu,
             &library,
-            &["│> ♦ ratespiel ", "┌ ♦ ratespiel ─", "F: kein Favorit ", "(F10 in Fuse: zurück)"],
+            &["│> ♦ ratespiel ", "┌ ♦ ratespiel ─", "T: nicht mehr teilen ", "(F10 in Fuse: zurück)"],
         );
         // First in the title, then in the selected row.
         assert_eq!(
@@ -657,7 +657,7 @@ mod tests {
         );
 
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(&menu, &library, &["│>   summe ", "┌ summe ─", "F: Favorit "]);
+        assert_shows(&menu, &library, &["│>   summe ", "┌ summe ─", "T: teilen "]);
     }
 
     #[test]
