@@ -7,13 +7,15 @@ use std::time::Duration;
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::background::{Remote, Shared};
 use crate::basic::{self, Kind, Piece};
-use crate::library::{Library, Mark, News, Shared};
+use crate::inbox::{self, Inbox};
+use crate::library::{Library, Mark, News};
 use crate::messages::Messages;
 use crate::session;
 use crate::stripes::{self, Stripes};
@@ -21,6 +23,8 @@ use crate::tracker::{Problem, StoredProgram, Tracker};
 
 /// Marks a favorite, which the menu calls shared. Hardly any console font has a star or heart.
 const FAVORITE: &str = "♦ ";
+/// Yellow already means selected or shared.
+pub const UNREAD: Style = Style::new().fg(stripes::GREEN).add_modifier(Modifier::BOLD);
 
 enum Item<'a> {
     New,
@@ -45,7 +49,6 @@ enum Action {
     Nothing,
     /// Start Fuse with this program, or with an empty Spectrum.
     Play(Option<StoredProgram>),
-    OpenMessages,
     ShutDown,
     Quit,
 }
@@ -62,26 +65,28 @@ struct Menu {
 
 pub fn run(tracker: Tracker) -> Result<()> {
     let tracker = Arc::new(tracker);
-    let shared = Shared::start(tracker.clone());
+    let library = Shared::start(tracker.clone());
+    let inbox = inbox::start(tracker);
     let mut terminal = ratatui::init();
     let result = stripes::set_console_palette()
         .map_err(Into::into)
-        .and_then(|()| show(&mut Menu::new(), &tracker, &shared, &mut terminal));
+        .and_then(|()| show(&mut Menu::new(), &library, &inbox, &mut terminal));
     ratatui::restore();
     result
 }
 
 fn show(
     menu: &mut Menu,
-    tracker: &Arc<Tracker>,
-    shared: &Shared,
+    shared_library: &Shared<Library>,
+    shared_inbox: &Shared<Inbox>,
     terminal: &mut DefaultTerminal,
 ) -> Result<()> {
     loop {
         {
-            let mut library = shared.lock();
+            let mut library = shared_library.lock();
             menu.hear(library.take_news());
-            terminal.draw(|frame| menu.draw(frame, &library))?;
+            let inbox = shared_inbox.lock();
+            terminal.draw(|frame| menu.draw(frame, &library, &inbox))?;
         }
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -90,15 +95,14 @@ fn show(
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        match shared.update(|library| menu.press(key, library)) {
+        let action = shared_library
+            .update(|library| shared_inbox.update(|inbox| menu.press(key, library, inbox)));
+        match action {
             Action::Nothing => {}
             Action::Play(program) => {
-                menu.notice = play(shared, terminal, program.as_ref())?;
-                shared.update(Library::reload);
-            }
-            Action::OpenMessages => {
-                let tracker = tracker.clone();
-                menu.messages = Some(Messages::load(move || tracker.messages()));
+                menu.notice = play(shared_library, terminal, program.as_ref())?;
+                shared_library.update(Library::reload);
+                shared_inbox.update(Inbox::reload);
             }
             Action::ShutDown => menu.notice = shut_down(),
             Action::Quit => return Ok(()),
@@ -108,14 +112,14 @@ fn show(
 
 /// Hands the screen to Fuse until it is closed. Returns what he has to know.
 fn play(
-    shared: &Shared,
+    library: &Shared<Library>,
     terminal: &mut DefaultTerminal,
     open: Option<&StoredProgram>,
 ) -> Result<String> {
-    let programs = shared.lock().programs().unwrap_or_default().to_vec();
+    let programs = library.lock().programs().unwrap_or_default().to_vec();
     ratatui::restore();
     let played = session::play(&programs, open, |change| {
-        shared.update(|library| library.store(change));
+        library.update(|library| library.store(change));
     });
     *terminal = ratatui::init();
     stripes::set_console_palette()?;
@@ -265,7 +269,7 @@ impl Menu {
         }
     }
 
-    fn press(&mut self, key: KeyEvent, library: &mut Library) -> Action {
+    fn press(&mut self, key: KeyEvent, library: &mut Library, inbox: &mut Inbox) -> Action {
         // A way out for grown-ups.
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
             return Action::Quit;
@@ -273,7 +277,7 @@ impl Menu {
         if let Some(messages) = &mut self.messages {
             match key.code {
                 KeyCode::Esc => self.messages = None,
-                code => messages.press(code),
+                code => messages.press(code, inbox),
             }
             return Action::Nothing;
         }
@@ -281,7 +285,7 @@ impl Menu {
         match key.code {
             KeyCode::Up => self.step(library, |index| index.saturating_sub(1)),
             KeyCode::Down => self.step(library, |index| index + 1),
-            KeyCode::Enter => return self.choose(library, warned),
+            KeyCode::Enter => return self.choose(library, inbox, warned),
             KeyCode::Char('t' | 'T') => self.toggle_favorite(library),
             _ => {}
         }
@@ -295,12 +299,16 @@ impl Menu {
         self.notice.clear();
     }
 
-    fn choose(&mut self, library: &Library, warned: bool) -> Action {
+    fn choose(&mut self, library: &Library, inbox: &mut Inbox, warned: bool) -> Action {
         let items = items(library);
         self.notice.clear();
         match items[self.index(&items)] {
             Item::New => Action::Play(None),
-            Item::Messages => Action::OpenMessages,
+            Item::Messages => {
+                inbox.reload();
+                self.messages = Some(Messages::default());
+                Action::Nothing
+            }
             Item::Program(program) if session::bytes_of(program).is_err() => {
                 self.notice = format!("Ich kann {} nicht öffnen.", program.name);
                 Action::Nothing
@@ -340,7 +348,7 @@ impl Menu {
         }
     }
 
-    fn draw(&mut self, frame: &mut Frame, library: &Library) {
+    fn draw(&mut self, frame: &mut Frame, library: &Library, inbox: &Inbox) {
         let [header, main, status, help] = Layout::vertical([
             Constraint::Length(4),
             Constraint::Fill(1),
@@ -354,8 +362,8 @@ impl Menu {
         frame.render_widget(title, header.inner(Margin::new(2, 1)));
 
         let keys = match &mut self.messages {
-            Some(messages) => messages.draw(frame, main),
-            None => self.draw_programs(frame, main, library),
+            Some(messages) => messages.draw(frame, main, inbox),
+            None => self.draw_programs(frame, main, library, inbox),
         };
 
         let lines = state(library).into_iter().chain([self.notice(library)]).map(Line::from);
@@ -364,21 +372,28 @@ impl Menu {
     }
 
     /// Draws the list and what is selected in it. Returns what the keys do.
-    fn draw_programs(&self, frame: &mut Frame, area: Rect, library: &Library) -> String {
+    fn draw_programs(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        library: &Library,
+        inbox: &Inbox,
+    ) -> String {
         let [left, right] = columns(area);
         let items = items(library);
         let index = self.index(&items);
         let mark = FAVORITE.fg(stripes::YELLOW);
         let rows = items.iter().map(|item| {
-            let name = match item {
-                Item::New => "Neues Programm",
-                Item::Messages => "Nachrichten",
-                Item::Program(program) => &program.name,
-                Item::ShutDown => "Ausschalten",
+            let name = match (item, inbox.unread()) {
+                (Item::New, _) => "Neues Programm".into(),
+                (Item::Messages, 0) => "Nachrichten".into(),
+                (Item::Messages, unread) => Span::styled(format!("Nachrichten ({unread})"), UNREAD),
+                (Item::Program(program), _) => program.name.as_str().into(),
+                (Item::ShutDown, _) => "Ausschalten".into(),
             };
             // As wide as the mark, so the names stay aligned.
             let before = if item.is_favorite() { mark.clone() } else { "  ".into() };
-            Line::from(vec![before, name.into()])
+            Line::from(vec![before, name])
         });
         draw_list(frame, left, Block::bordered().title(" Programme "), rows, index);
 
@@ -416,7 +431,8 @@ pub fn draw_list<'a>(
     let list = List::new(rows)
         .block(block)
         .highlight_symbol("> ")
-        .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
+        // The console shows bold black as gray.
+        .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW).not_bold());
     let mut state = ListState::default().with_selected(Some(selected));
     frame.render_stateful_widget(list, area, &mut state);
 }
@@ -466,12 +482,16 @@ mod tests {
     }
 
     fn press(menu: &mut Menu, library: &mut Library, code: KeyCode) -> Action {
-        menu.press(code.into(), library)
+        menu.press(code.into(), library, &mut Inbox::default())
     }
 
     fn drawn(menu: &mut Menu, library: &Library) -> Buffer {
+        drawn_with(menu, library, &Inbox::default())
+    }
+
+    fn drawn_with(menu: &mut Menu, library: &Library, inbox: &Inbox) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
-        terminal.draw(|frame| menu.draw(frame, library)).unwrap();
+        terminal.draw(|frame| menu.draw(frame, library, inbox)).unwrap();
         terminal.backend().buffer().clone()
     }
 
@@ -670,9 +690,7 @@ mod tests {
         let mut library = loaded(&["summe"]);
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::OpenMessages);
-
-        menu.messages = Some(Messages::load(|| Err(Problem::NoConnection)));
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
         save(&mut library, "zaehlen");
         assert_shows(
             &mut menu,
@@ -686,6 +704,49 @@ mod tests {
 
         press(&mut menu, &mut library, KeyCode::Esc);
         assert_shows(&mut menu, &library, &[" Programme ", ">   Nachrichten"]);
+    }
+
+    /// The row of the messages in the menu, and the color of its text.
+    fn messages_row(menu: &mut Menu, inbox: &Inbox) -> (String, Color) {
+        let buffer = drawn_with(menu, &loaded(&["summe"]), inbox);
+        // Below the header, the border and "Neues Programm".
+        let row = &buffer.content()[6 * 80..][..80];
+        let text: String = row[1..29].iter().map(|cell| cell.symbol()).collect();
+        (text.trim().into(), row[5].fg)
+    }
+
+    #[test]
+    fn counts_the_unread_messages() {
+        let mut library = loaded(&["summe"]);
+        let mut menu = Menu::new();
+        let mut press = |menu: &mut Menu, inbox: &mut Inbox, keys: &[KeyCode]| {
+            for key in keys {
+                assert_eq!(menu.press((*key).into(), &mut library, inbox), Action::Nothing);
+            }
+        };
+        let two = [("Zahlen raten", "1"), ("Summe", "1+2")];
+        let mut inbox = Inbox::default();
+        assert_eq!(messages_row(&mut menu, &inbox), ("Nachrichten".into(), Color::Reset));
+
+        // They arrive while the menu is open, without a key.
+        inbox.receive(&two);
+        assert_eq!(messages_row(&mut menu, &inbox), ("Nachrichten (2)".into(), stripes::GREEN));
+
+        // Opening them asks for new ones, but doesn't read one yet.
+        press(&mut menu, &mut inbox, &[KeyCode::Down, KeyCode::Enter]);
+        inbox.answer(Err(Problem::NoConnection));
+        press(&mut menu, &mut inbox, &[KeyCode::Esc]);
+        assert_eq!(messages_row(&mut menu, &inbox), (">   Nachrichten (2)".into(), Color::Black));
+
+        // Without a connection, the number goes down at once.
+        press(&mut menu, &mut inbox, &[KeyCode::Enter, KeyCode::Down, KeyCode::Right]);
+        inbox.answer(Err(Problem::NoConnection));
+        press(&mut menu, &mut inbox, &[KeyCode::Esc, KeyCode::Up]);
+        assert_eq!(messages_row(&mut menu, &inbox), ("Nachrichten (1)".into(), stripes::GREEN));
+
+        press(&mut menu, &mut inbox, &[KeyCode::Down, KeyCode::Enter, KeyCode::Right]);
+        press(&mut menu, &mut inbox, &[KeyCode::Esc, KeyCode::Up]);
+        assert_eq!(messages_row(&mut menu, &inbox), ("Nachrichten".into(), Color::Reset));
     }
 
     #[test]

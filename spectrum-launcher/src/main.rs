@@ -1,6 +1,8 @@
 //! Program picker for the Fuse ZX Spectrum kiosk, and tools for its programs.
 
+mod background;
 mod basic;
+mod inbox;
 mod library;
 mod markdown;
 mod menu;

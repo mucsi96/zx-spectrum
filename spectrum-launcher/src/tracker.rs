@@ -1,5 +1,5 @@
 //! What the Spectrum asks Program Tracker for: reading, saving and marking
-//! programs, and reading messages.
+//! programs, and reading messages and marking them as read.
 
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use crate::settings::Server;
 const PROGRAMS: &str = "/api/device/programs";
 const FAVORITE: &str = "/api/device/programs/favorite";
 const MESSAGES: &str = "/api/device/messages";
+const READ: &str = "/api/device/messages/read";
 
 /// A program to be saved under its name.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,9 +61,11 @@ pub struct StoredProgram {
 /// Written to him by the owner of Program Tracker.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Message {
+    pub id: String,
     pub title: String,
     /// Markdown.
     pub text: String,
+    pub read: bool,
 }
 
 /// Why Program Tracker did not do what it was asked.
@@ -109,6 +112,13 @@ impl Tracker {
     pub fn set_favorite(&self, id: &str, favorite: bool) -> Result<(), Problem> {
         let mark = serde_json::json!({ "id": id, "favorite": favorite });
         self.request("PUT", FAVORITE, mark.to_string())?;
+        Ok(())
+    }
+
+    /// Remembers that he has read this message.
+    pub fn mark_read(&self, id: &str) -> Result<(), Problem> {
+        let mark = serde_json::json!({ "id": id });
+        self.request("PUT", READ, mark.to_string())?;
         Ok(())
     }
 
@@ -257,7 +267,7 @@ mod tests {
     }
 
     /// What each request says when the server gives this answer.
-    fn problems(status: u16, body: &str) -> [Problem; 4] {
+    fn problems(status: u16, body: &str) -> [Problem; 5] {
         let ask = |request: fn(&Tracker) -> Option<Problem>| {
             let (tracker, server) = answering(status, body);
             let problem = request(&tracker).expect("should be a problem");
@@ -269,6 +279,7 @@ mod tests {
             ask(|tracker| tracker.messages().err()),
             ask(|tracker| tracker.save(&program()).err()),
             ask(|tracker| tracker.set_favorite("7d0f", true).err()),
+            ask(|tracker| tracker.mark_read("7d0f").err()),
         ]
     }
 
@@ -315,13 +326,24 @@ mod tests {
         let answer = json!([
             {
                 "id": "7d0f", "title": "Zahlen raten", "sentAt": "2026-12-30T10:00:00Z",
-                "text": "Rate eine **Zahl**.",
+                "text": "Rate eine **Zahl**.", "read": false,
             },
-            { "id": "2f5e", "title": "Summe", "sentAt": "2026-12-24T10:00:00Z", "text": "1+2" },
+            {
+                "id": "2f5e", "title": "Summe", "sentAt": "2026-12-24T10:00:00Z",
+                "text": "1+2", "read": true,
+            },
         ]);
         let (tracker, server) = answering(200, answer.to_string());
-        let expected = [("Zahlen raten", "Rate eine **Zahl**."), ("Summe", "1+2")]
-            .map(|(title, text)| Message { title: title.into(), text: text.into() });
+        let expected = [
+            ("7d0f", "Zahlen raten", "Rate eine **Zahl**.", false),
+            ("2f5e", "Summe", "1+2", true),
+        ]
+        .map(|(id, title, text, read)| Message {
+            id: id.into(),
+            title: title.into(),
+            text: text.into(),
+            read,
+        });
         assert_eq!(tracker.messages().unwrap(), expected);
         assert_authorized(&server.join().unwrap(), "get /api/device/messages");
     }
@@ -367,6 +389,16 @@ mod tests {
             assert!(request.head.contains("\r\ncontent-type: application/json\r\n"));
             assert_eq!(request.body, json!({ "id": "7d0f", "favorite": favorite }));
         }
+    }
+
+    #[test]
+    fn marks_a_message_as_read() {
+        let (tracker, server) = answering(204, "");
+        assert_eq!(tracker.mark_read("7d0f"), Ok(()));
+
+        let request = server.join().unwrap();
+        assert_authorized(&request, "put /api/device/messages/read");
+        assert_eq!(request.body, json!({ "id": "7d0f" }));
     }
 
     #[test]
