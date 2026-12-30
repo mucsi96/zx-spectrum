@@ -218,7 +218,14 @@ newest first. He needs only the arrow keys: Right goes from the list to the text
 yellow border is active: in the list, Up and Down select a message, and in the text they scroll. Esc goes back to the
 menu. Headings are bold and yellow, bold text is white, and code is green with its lines and spaces as you wrote them.
 HTML stays text, and a picture is only its description. The console's font lacks `„ “ – …`, so outside of code they
-appear as `" " - ...`. The list is loaded each time he opens it.
+appear as `" " - ...`.
+
+While he hasn't read everything, the menu shows how many are unread, as in **Nachrichten (2)**, in bold green. In the
+list, unread ones are bold green with a `•` before the title. A message is read once he goes to its text with Right;
+only passing it in the list doesn't count. Program Tracker remembers it, so it stays read after a restart and when you
+correct the text. To point out a change, send a new message. The menu looks for new messages when it starts, when Fuse
+is closed, when he opens the list, and once a minute. Without a connection he can still read those already loaded. What
+he reads then is sent once the connection is back, and is unread again if the Spectrum is switched off before.
 
 **The Spectrum needs a connection.** Without one, the menu says so and can't open programs, and tries again every
 5 seconds. What he saves then waits in memory and is stored once the connection is back, but **it is lost if the

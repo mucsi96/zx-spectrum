@@ -3,13 +3,9 @@
 //! is lost when the Spectrum is switched off.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
 
+use crate::background::Remote;
 use crate::tracker::{Problem, Program, StoredProgram, Tracker};
-
-/// How long to wait after a problem before trying again.
-const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// Something to store. Both are the same request.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,15 +42,14 @@ pub enum News {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Request {
+pub enum Request {
     Mark(Mark),
     Store(Change),
     Load,
 }
 
-type Answer = Result<Option<Vec<StoredProgram>>, Problem>;
+pub type Answer = Result<Option<Vec<StoredProgram>>, Problem>;
 
-/// Decides what to ask Program Tracker next, and what its answers mean.
 #[derive(Default)]
 pub struct Library {
     /// `None` until they are loaded.
@@ -70,11 +65,6 @@ impl Library {
     /// Every program by name, or `None` while they can't be shown.
     pub fn programs(&self) -> Option<&[StoredProgram]> {
         self.programs.as_deref()
-    }
-
-    /// Why nothing can be loaded or stored at the moment. It is tried again.
-    pub fn problem(&self) -> Option<&Problem> {
-        self.problem.as_ref()
     }
 
     /// The names of the programs he saved that are not stored yet.
@@ -106,6 +96,11 @@ impl Library {
     pub fn mark(&mut self, mark: Mark) {
         self.mark = Some(mark);
     }
+}
+
+impl Remote for Library {
+    type Request = Request;
+    type Answer = Answer;
 
     fn next(&self) -> Option<Request> {
         if let Some(mark) = &self.mark {
@@ -115,6 +110,14 @@ impl Library {
             return Some(Request::Store(change.clone()));
         }
         self.programs.is_none().then_some(Request::Load)
+    }
+
+    fn ask(tracker: &Tracker, request: &Request) -> Answer {
+        match request {
+            Request::Mark(mark) => tracker.set_favorite(&mark.id, mark.favorite).map(|()| None),
+            Request::Store(change) => tracker.save(change.program()).map(|()| None),
+            Request::Load => tracker.programs().map(Some),
+        }
     }
 
     fn answered(&mut self, request: Request, answer: Answer) {
@@ -153,62 +156,10 @@ impl Library {
             (Request::Store(_) | Request::Load, Err(problem)) => self.problem = Some(problem),
         }
     }
-}
 
-/// The library, kept up to date by a thread that talks to Program Tracker.
-pub struct Shared {
-    library: Mutex<Library>,
-    changed: Condvar,
-}
-
-impl Shared {
-    pub fn start(tracker: Arc<Tracker>) -> Arc<Self> {
-        let shared = Arc::new(Self { library: Mutex::default(), changed: Condvar::new() });
-        let worker = shared.clone();
-        std::thread::spawn(move || worker.work(&tracker));
-        shared
-    }
-
-    pub fn lock(&self) -> MutexGuard<'_, Library> {
-        self.library.lock().unwrap()
-    }
-
-    /// Changes the library and lets the thread react to it at once.
-    pub fn update<T>(&self, change: impl FnOnce(&mut Library) -> T) -> T {
-        let result = change(&mut self.lock());
-        self.changed.notify_one();
-        result
-    }
-
-    fn work(&self, tracker: &Tracker) {
-        loop {
-            // The library isn't locked while Program Tracker is asked.
-            let request = self.next();
-            let answer = ask(tracker, &request);
-            let mut library = self.lock();
-            library.answered(request, answer);
-            if library.problem.is_some() {
-                drop(self.changed.wait_timeout(library, RETRY_AFTER).unwrap());
-            }
-        }
-    }
-
-    fn next(&self) -> Request {
-        let mut library = self.lock();
-        loop {
-            if let Some(request) = library.next() {
-                return request;
-            }
-            library = self.changed.wait(library).unwrap();
-        }
-    }
-}
-
-fn ask(tracker: &Tracker, request: &Request) -> Answer {
-    match request {
-        Request::Mark(mark) => tracker.set_favorite(&mark.id, mark.favorite).map(|()| None),
-        Request::Store(change) => tracker.save(change.program()).map(|()| None),
-        Request::Load => tracker.programs().map(Some),
+    /// Why nothing can be loaded or stored at the moment. It is tried again.
+    fn problem(&self) -> Option<&Problem> {
+        self.problem.as_ref()
     }
 }
 
