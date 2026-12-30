@@ -51,6 +51,12 @@ impl Messages {
         }
     }
 
+    /// The selected message, or `None` while there are none to show.
+    pub fn selected<'a>(&mut self, inbox: &'a Inbox) -> Option<&'a Message> {
+        let messages = inbox.messages().unwrap_or_default();
+        messages.get(self.locate(messages))
+    }
+
     /// Where the selected message is. Without one, or when it was deleted, the
     /// first one gets selected.
     fn locate(&mut self, messages: &[Message]) -> usize {
@@ -82,9 +88,9 @@ impl Messages {
         };
         let [left, right] = menu::columns(area);
         let (list_border, text_border, keys) = if self.reading {
-            (Style::new(), ACTIVE, "Hoch/Runter: blättern  Links: zur Liste  Esc: zurück")
+            (Style::new(), ACTIVE, "Hoch/Runter: blättern  Links: zur Liste  D: drucken  Esc: zurück")
         } else {
-            (ACTIVE, Style::new(), "Hoch/Runter: wählen  Rechts: lesen  Esc: zurück")
+            (ACTIVE, Style::new(), "Hoch/Runter: wählen  Rechts: lesen  D: drucken  Esc: zurück")
         };
         let list = Block::bordered().title(" Nachrichten ").border_style(list_border);
         menu::draw_list(frame, left, list, messages.iter().map(row), index);
@@ -151,8 +157,9 @@ mod tests {
 
     use super::*;
 
-    const LIST_KEYS: &str = "Hoch/Runter: wählen  Rechts: lesen  Esc: zurück";
-    const TEXT_KEYS: &str = "Hoch/Runter: blättern  Links: zur Liste  Esc: zurück";
+    const LIST_KEYS: &str = "Hoch/Runter: wählen  Rechts: lesen  D: drucken  Esc: zurück";
+    const TEXT_KEYS: &str =
+        "Hoch/Runter: blättern  Links: zur Liste  D: drucken  Esc: zurück";
 
     /// The screen, with room for 10 lines of text, and the keys below it.
     fn screen(messages: &mut Messages, inbox: &Inbox) -> String {

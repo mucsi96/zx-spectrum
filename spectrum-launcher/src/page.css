@@ -1,0 +1,54 @@
+@page {
+  size: A4;
+  margin: 2cm;
+  @bottom-center {
+    content: counter(page) " / " counter(pages);
+    font: 9pt sans-serif;
+  }
+}
+
+body {
+  margin: 0;
+  font: 12pt/1.5 sans-serif;
+  overflow-wrap: anywhere;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  margin: 1.2em 0 0.4em;
+  line-height: 1.2;
+  break-after: avoid;
+}
+
+h1 { font-size: 16pt; }
+h2 { font-size: 14pt; }
+h3, h4, h5, h6 { font-size: 12pt; }
+
+.title {
+  margin-top: 0;
+  font-size: 22pt;
+}
+
+p, ul, ol, blockquote, pre, table { margin: 0 0 0.8em; }
+ul, ol { padding-left: 1.6em; }
+li > ul, li > ol { margin-bottom: 0; }
+hr { margin: 1.2em 0; border: 0; border-top: 1pt solid; }
+
+blockquote {
+  padding-left: 1em;
+  border-left: 2pt solid;
+  break-inside: avoid;
+}
+
+code { font-family: monospace; font-size: 0.9em; white-space: pre-wrap; }
+
+pre {
+  padding: 0.7em 1em;
+  border: 0.5pt solid;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  break-inside: avoid;
+}
+
+table { border-collapse: collapse; }
+tr { break-inside: avoid; }
+th, td { padding: 0.3em 0.8em; border: 0.5pt solid; text-align: left; }

@@ -7,6 +7,8 @@ mod library;
 mod markdown;
 mod menu;
 mod messages;
+mod page;
+mod printer;
 mod session;
 mod settings;
 mod stripes;

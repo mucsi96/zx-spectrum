@@ -16,10 +16,12 @@ use crate::background::{Remote, Shared};
 use crate::basic::{self, Kind, Piece};
 use crate::inbox::{self, Inbox};
 use crate::library::{Library, Mark, News};
+use crate::markdown::in_console_font;
 use crate::messages::Messages;
+use crate::printer::Printer;
 use crate::session;
 use crate::stripes::{self, Stripes};
-use crate::tracker::{Problem, StoredProgram, Tracker};
+use crate::tracker::{Message, Problem, StoredProgram, Tracker};
 
 /// Marks a favorite, which the menu calls shared. Hardly any console font has a star or heart.
 const FAVORITE: &str = "♦ ";
@@ -49,6 +51,7 @@ enum Action {
     Nothing,
     /// Start Fuse with this program, or with an empty Spectrum.
     Play(Option<StoredProgram>),
+    Print(Message),
     ShutDown,
     Quit,
 }
@@ -81,7 +84,11 @@ fn show(
     shared_inbox: &Shared<Inbox>,
     terminal: &mut DefaultTerminal,
 ) -> Result<()> {
+    let mut printer = Printer::default();
     loop {
+        if let Some(result) = printer.take_result() {
+            menu.notice = printed(result);
+        }
         {
             let mut library = shared_library.lock();
             menu.hear(library.take_news());
@@ -104,6 +111,7 @@ fn show(
                 shared_library.update(Library::reload);
                 shared_inbox.update(Inbox::reload);
             }
+            Action::Print(message) => menu.notice = preparing(printer.print(&message)),
             Action::ShutDown => menu.notice = shut_down(),
             Action::Quit => return Ok(()),
         }
@@ -218,6 +226,18 @@ fn tell(news: News) -> String {
     }
 }
 
+// A title can be longer than the line, so it comes last.
+fn preparing(title: &str) -> String {
+    format!("Ich bereite den Druck vor: {}", in_console_font(title))
+}
+
+fn printed(result: Result<String>) -> String {
+    match result {
+        Ok(title) => format!("Unterwegs zum Drucker: {}", in_console_font(&title)),
+        Err(_) => "Das Drucken hat nicht geklappt. Frag einen Erwachsenen.".into(),
+    }
+}
+
 fn items(library: &Library) -> Vec<Item<'_>> {
     let programs = library.programs().unwrap_or_default().iter().map(Item::Program);
     [Item::New, Item::Messages].into_iter().chain(programs).chain([Item::ShutDown]).collect()
@@ -277,6 +297,10 @@ impl Menu {
         if let Some(messages) = &mut self.messages {
             match key.code {
                 KeyCode::Esc => self.messages = None,
+                KeyCode::Char('d' | 'D') => {
+                    let message = messages.selected(inbox).cloned();
+                    return message.map_or(Action::Nothing, Action::Print);
+                }
                 code => messages.press(code, inbox),
             }
             return Action::Nothing;
@@ -747,6 +771,53 @@ mod tests {
         press(&mut menu, &mut inbox, &[KeyCode::Down, KeyCode::Enter, KeyCode::Right]);
         press(&mut menu, &mut inbox, &[KeyCode::Esc, KeyCode::Up]);
         assert_eq!(messages_row(&mut menu, &inbox), ("Nachrichten".into(), Color::Reset));
+    }
+
+    #[test]
+    fn d_prints_the_selected_message() {
+        let mut library = loaded(&["summe"]);
+        let mut menu = Menu::new();
+        let mut inbox = Inbox::default();
+        let d = KeyCode::Char('d');
+        let mut press = |menu: &mut Menu, inbox: &mut Inbox, key: KeyCode| {
+            menu.press(key.into(), &mut library, inbox)
+        };
+        // There is no message among the programs, or before they are loaded.
+        assert_eq!(press(&mut menu, &mut inbox, d), Action::Nothing);
+        press(&mut menu, &mut inbox, KeyCode::Down);
+        press(&mut menu, &mut inbox, KeyCode::Enter);
+        assert_eq!(press(&mut menu, &mut inbox, d), Action::Nothing);
+
+        inbox.receive(&[("Zahlen raten", "1"), ("Summe", "1+2")]);
+        let printed = |index: usize, inbox: &Inbox| {
+            Action::Print(inbox.messages().unwrap()[index].clone())
+        };
+        assert_eq!(press(&mut menu, &mut inbox, d), printed(0, &inbox));
+        press(&mut menu, &mut inbox, KeyCode::Down);
+        assert_eq!(press(&mut menu, &mut inbox, KeyCode::Char('D')), printed(1, &inbox));
+        // Printing it doesn't mean that he has read it.
+        assert_eq!(inbox.unread(), 2);
+        press(&mut menu, &mut inbox, KeyCode::Right);
+        assert_eq!(press(&mut menu, &mut inbox, d), printed(1, &inbox));
+    }
+
+    #[test]
+    fn says_what_became_of_printing() {
+        let library = loaded(&[]);
+        let mut menu = Menu { messages: Some(Messages::default()), ..Menu::new() };
+        // The longest title there can be; the sentence before it stays readable.
+        let title = format!("„{}“", "x".repeat(98));
+        for (notice, shown) in [
+            (preparing(&title), "Ich bereite den Druck vor: \"xxx"),
+            (printed(Ok(title.clone())), "Unterwegs zum Drucker: \"xxx"),
+            (
+                printed(Err(anyhow::anyhow!("lp: Error"))),
+                "Das Drucken hat nicht geklappt. Frag einen Erwachsenen.",
+            ),
+        ] {
+            menu.notice = notice;
+            assert_shows(&mut menu, &library, &[shown]);
+        }
     }
 
     #[test]
