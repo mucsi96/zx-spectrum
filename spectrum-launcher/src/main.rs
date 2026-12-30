@@ -1,10 +1,10 @@
 //! Program picker for the Fuse ZX Spectrum kiosk, and tools for its programs.
 
-mod assignments;
 mod basic;
 mod library;
 mod markdown;
 mod menu;
+mod messages;
 mod session;
 mod settings;
 mod stripes;

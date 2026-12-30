@@ -12,9 +12,9 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::assignments::Assignments;
 use crate::basic::{self, Kind, Piece};
 use crate::library::{Library, Mark, News, Shared};
+use crate::messages::Messages;
 use crate::session;
 use crate::stripes::{self, Stripes};
 use crate::tracker::{Problem, StoredProgram, Tracker};
@@ -24,7 +24,7 @@ const FAVORITE: &str = "♦ ";
 
 enum Item<'a> {
     New,
-    Assignments,
+    Messages,
     Program(&'a StoredProgram),
     ShutDown,
 }
@@ -33,7 +33,7 @@ enum Item<'a> {
 #[derive(Clone, Debug, PartialEq)]
 enum Selected {
     New,
-    Assignments,
+    Messages,
     /// By its ID, so it stays selected when others appear before it.
     Program(String),
     ShutDown,
@@ -45,7 +45,7 @@ enum Action {
     Nothing,
     /// Start Fuse with this program, or with an empty Spectrum.
     Play(Option<StoredProgram>),
-    OpenAssignments,
+    OpenMessages,
     ShutDown,
     Quit,
 }
@@ -53,9 +53,9 @@ enum Action {
 struct Menu {
     selected: Selected,
     /// Shown instead of the programs while they are open.
-    assignments: Option<Assignments>,
+    messages: Option<Messages>,
     /// What the last key did, or what happened since.
-    message: String,
+    notice: String,
     /// He chose to switch off although programs would be lost.
     warned: bool,
 }
@@ -93,14 +93,14 @@ fn show(
         match shared.update(|library| menu.press(key, library)) {
             Action::Nothing => {}
             Action::Play(program) => {
-                menu.message = play(shared, terminal, program.as_ref())?;
+                menu.notice = play(shared, terminal, program.as_ref())?;
                 shared.update(Library::reload);
             }
-            Action::OpenAssignments => {
+            Action::OpenMessages => {
                 let tracker = tracker.clone();
-                menu.assignments = Some(Assignments::load(move || tracker.assignments()));
+                menu.messages = Some(Messages::load(move || tracker.messages()));
             }
-            Action::ShutDown => menu.message = shut_down(),
+            Action::ShutDown => menu.notice = shut_down(),
             Action::Quit => return Ok(()),
         }
     }
@@ -216,14 +216,14 @@ fn tell(news: News) -> String {
 
 fn items(library: &Library) -> Vec<Item<'_>> {
     let programs = library.programs().unwrap_or_default().iter().map(Item::Program);
-    [Item::New, Item::Assignments].into_iter().chain(programs).chain([Item::ShutDown]).collect()
+    [Item::New, Item::Messages].into_iter().chain(programs).chain([Item::ShutDown]).collect()
 }
 
 impl Item<'_> {
     fn is(&self, selected: &Selected) -> bool {
         match (self, selected) {
             (Self::New, Selected::New)
-            | (Self::Assignments, Selected::Assignments)
+            | (Self::Messages, Selected::Messages)
             | (Self::ShutDown, Selected::ShutDown) => true,
             (Self::Program(program), Selected::Program(id)) => program.id == *id,
             _ => false,
@@ -237,7 +237,7 @@ impl Item<'_> {
     fn to_selected(&self) -> Selected {
         match self {
             Self::New => Selected::New,
-            Self::Assignments => Selected::Assignments,
+            Self::Messages => Selected::Messages,
             Self::Program(program) => Selected::Program(program.id.clone()),
             Self::ShutDown => Selected::ShutDown,
         }
@@ -248,8 +248,8 @@ impl Menu {
     fn new() -> Self {
         Self {
             selected: Selected::New,
-            assignments: None,
-            message: String::new(),
+            messages: None,
+            notice: String::new(),
             warned: false,
         }
     }
@@ -261,7 +261,7 @@ impl Menu {
 
     fn hear(&mut self, news: Vec<News>) {
         if !news.is_empty() {
-            self.message = news.into_iter().map(tell).collect::<Vec<_>>().join(" ");
+            self.notice = news.into_iter().map(tell).collect::<Vec<_>>().join(" ");
         }
     }
 
@@ -270,10 +270,10 @@ impl Menu {
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
             return Action::Quit;
         }
-        if let Some(assignments) = &mut self.assignments {
+        if let Some(messages) = &mut self.messages {
             match key.code {
-                KeyCode::Esc => self.assignments = None,
-                code => assignments.press(code),
+                KeyCode::Esc => self.messages = None,
+                code => messages.press(code),
             }
             return Action::Nothing;
         }
@@ -292,17 +292,17 @@ impl Menu {
         let items = items(library);
         let index = to(self.index(&items)).min(items.len() - 1);
         self.selected = items[index].to_selected();
-        self.message.clear();
+        self.notice.clear();
     }
 
     fn choose(&mut self, library: &Library, warned: bool) -> Action {
         let items = items(library);
-        self.message.clear();
+        self.notice.clear();
         match items[self.index(&items)] {
             Item::New => Action::Play(None),
-            Item::Assignments => Action::OpenAssignments,
+            Item::Messages => Action::OpenMessages,
             Item::Program(program) if session::bytes_of(program).is_err() => {
-                self.message = format!("Ich kann {} nicht öffnen.", program.name);
+                self.notice = format!("Ich kann {} nicht öffnen.", program.name);
                 Action::Nothing
             }
             Item::Program(program) => Action::Play(Some(program.clone())),
@@ -319,7 +319,7 @@ impl Menu {
     fn toggle_favorite(&mut self, library: &mut Library) {
         let items = items(library);
         let Item::Program(program) = items[self.index(&items)] else {
-            self.message = "Wähle zuerst eins von deinen Programmen.".into();
+            self.notice = "Wähle zuerst eins von deinen Programmen.".into();
             return;
         };
         let mark = Mark {
@@ -327,16 +327,16 @@ impl Menu {
             name: program.name.clone(),
             favorite: !program.favorite,
         };
-        self.message = "Einen Moment ...".into();
+        self.notice = "Einen Moment ...".into();
         library.mark(mark);
     }
 
     /// What the last key did, or what the next one would do.
-    fn message(&self, library: &Library) -> String {
+    fn notice(&self, library: &Library) -> String {
         match library.unsaved()[..] {
             // Not kept as text, because they can be stored in the meantime.
             ref unsaved @ [_, ..] if self.warned => warning(unsaved),
-            _ => self.message.clone(),
+            _ => self.notice.clone(),
         }
     }
 
@@ -344,7 +344,7 @@ impl Menu {
         let [header, main, status, help] = Layout::vertical([
             Constraint::Length(4),
             Constraint::Fill(1),
-            // Two for the state and one for the message.
+            // Two for the state and one for the notice.
             Constraint::Length(3),
             Constraint::Length(1),
         ])
@@ -353,12 +353,12 @@ impl Menu {
         let title = Span::from("ZX Spectrum").bold().white();
         frame.render_widget(title, header.inner(Margin::new(2, 1)));
 
-        let keys = match &mut self.assignments {
-            Some(assignments) => assignments.draw(frame, main),
+        let keys = match &mut self.messages {
+            Some(messages) => messages.draw(frame, main),
             None => self.draw_programs(frame, main, library),
         };
 
-        let lines = state(library).into_iter().chain([self.message(library)]).map(Line::from);
+        let lines = state(library).into_iter().chain([self.notice(library)]).map(Line::from);
         frame.render_widget(Text::from_iter(lines).bold().fg(stripes::YELLOW), status);
         frame.render_widget(Line::from(keys), help);
     }
@@ -372,7 +372,7 @@ impl Menu {
         let rows = items.iter().map(|item| {
             let name = match item {
                 Item::New => "Neues Programm",
-                Item::Assignments => "Aufgaben",
+                Item::Messages => "Nachrichten",
                 Item::Program(program) => &program.name,
                 Item::ShutDown => "Ausschalten",
             };
@@ -384,7 +384,7 @@ impl Menu {
 
         let (title, text) = match items[index] {
             Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum.".into()),
-            Item::Assignments => ("Aufgaben", "Schau nach, was du programmieren kannst.".into()),
+            Item::Messages => ("Nachrichten", "Lies, was dir geschrieben wurde.".into()),
             Item::Program(program) => (program.name.as_str(), listing(program)),
             Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus.".into()),
         };
@@ -511,11 +511,8 @@ mod tests {
             ],
         );
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(
-            &mut menu,
-            &library,
-            &[">   Aufgaben", "Schau nach, was du programmieren kannst."],
-        );
+        let shown = [">   Nachrichten", "Lies, was dir geschrieben wurde."];
+        assert_shows(&mut menu, &library, &shown);
         press(&mut menu, &mut library, KeyCode::Down);
         assert_shows(&mut menu, &library, &[">   summe", " summe ", "10 CLS"]);
         press(&mut menu, &mut library, KeyCode::Down);
@@ -652,9 +649,9 @@ mod tests {
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Enter);
-        assert_eq!(menu.message(&library), warning(&["zaehlen"]));
+        assert_eq!(menu.notice(&library), warning(&["zaehlen"]));
         library.answer(Ok(None));
-        assert_eq!(menu.message(&library), "");
+        assert_eq!(menu.notice(&library), "");
     }
 
     #[test]
@@ -669,26 +666,26 @@ mod tests {
     }
 
     #[test]
-    fn opens_the_assignments_and_comes_back() {
+    fn opens_the_messages_and_comes_back() {
         let mut library = loaded(&["summe"]);
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::OpenAssignments);
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::OpenMessages);
 
-        menu.assignments = Some(Assignments::load(|| Err(Problem::NoConnection)));
+        menu.messages = Some(Messages::load(|| Err(Problem::NoConnection)));
         save(&mut library, "zaehlen");
         assert_shows(
             &mut menu,
             &library,
-            &[" Aufgaben ", "Esc: zurück", "zaehlen ist noch nicht gespeichert."],
+            &[" Nachrichten ", "Esc: zurück", "zaehlen ist noch nicht gespeichert."],
         );
         // The keys of the programs do nothing here.
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
         press(&mut menu, &mut library, KeyCode::Char('t'));
-        assert_eq!(menu.message(&library), "");
+        assert_eq!(menu.notice(&library), "");
 
         press(&mut menu, &mut library, KeyCode::Esc);
-        assert_shows(&mut menu, &library, &[" Programme ", ">   Aufgaben"]);
+        assert_shows(&mut menu, &library, &[" Programme ", ">   Nachrichten"]);
     }
 
     #[test]
@@ -702,7 +699,7 @@ mod tests {
         press(&mut menu, &mut library, KeyCode::Down);
         let failed = "Das hat nicht geklappt. Es gibt keine Verbindung.";
         let mut before = ">   zaehlen";
-        for (answer, row, message) in [
+        for (answer, row, notice) in [
             (Err(Problem::NoConnection), ">   zaehlen", failed),
             (Ok(None), "> ♦ zaehlen", "zaehlen ist jetzt geteilt!"),
             (Err(Problem::NoConnection), "> ♦ zaehlen", failed),
@@ -712,7 +709,7 @@ mod tests {
             assert_shows(&mut menu, &library, &[before, "Einen Moment ..."]);
             library.answer(answer);
             menu.hear(library.take_news());
-            assert_shows(&mut menu, &library, &[row, message]);
+            assert_shows(&mut menu, &library, &[row, notice]);
             before = row;
         }
     }
@@ -728,7 +725,7 @@ mod tests {
             &library,
             &[
                 "│>   Neues Programm ",
-                "│    Aufgaben ",
+                "│    Nachrichten ",
                 "│  ♦ ratespiel ",
                 "│    summe ",
                 "│    Ausschalten ",
