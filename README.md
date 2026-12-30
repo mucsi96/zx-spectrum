@@ -313,6 +313,42 @@ echo '<meta charset="utf-8"><style>@page { size: A4 }</style><h1>Testseite: Ã¤ Ã
 *Das Drucken hat nicht geklappt*. CUPS starts only when something is printed, so it
 doesn't slow down the boot.
 
+#### Turning Bluetooth on again
+
+The menu will need Bluetooth for LEGO Technic hubs. Earlier versions of `speccy-boot-trim.sh` switched it off, and running
+the current one doesn't undo that. To see whether yours is off:
+
+```bash
+grep disable-bt /boot/firmware/config.txt    # prints a line if it is off
+systemctl is-enabled bluetooth
+```
+
+Turn it on again, and restart:
+
+```bash
+sudo apt install --no-install-recommends bluez
+sudo sed -i.before-bluetooth '/^dtoverlay=disable-bt$/d' /boot/firmware/config.txt
+sudo systemctl enable bluetooth
+sudo reboot
+```
+
+Raspberry Pi OS blocks the radio until it is allowed once. This is remembered, so it is needed only the first time:
+
+```bash
+sudo rfkill unblock bluetooth
+```
+
+Check it as the kiosk user, without `sudo`. Press the green button on a hub while the search runs:
+
+```bash
+bluetoothctl show                      # must say "Powered: yes"
+bluetoothctl --timeout 20 scan le
+bluetoothctl devices                   # lists the address of the hub
+bluetoothctl info 90:84:2B:00:00:00    # use its address, within 30 seconds after the search
+```
+
+For a Technic hub, `ManufacturerData.Key` is `0x0397`, and the second byte of `ManufacturerData.Value` is `80`.
+
 #### Fuse with the patch
 
 Build it from a fresh copy of the source, and keep the installed Fuse to be able to go back. The packages and
