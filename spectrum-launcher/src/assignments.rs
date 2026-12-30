@@ -5,17 +5,19 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::markdown::{self, in_console_font};
 use crate::menu;
+use crate::stripes;
 use crate::tracker::{Assignment, Problem};
 
 /// Longer lines are hard to read, and the screen has room for far more.
 const LONGEST_LINE: u16 = 80;
-/// How many lines stay on the screen when he goes on, to find the place again.
-const KEPT_LINES: usize = 2;
+/// The border of the box that the arrow keys act on.
+const ACTIVE: Style = Style::new().fg(stripes::YELLOW);
 
 type Answer = Result<Vec<Assignment>, Problem>;
 
@@ -29,10 +31,10 @@ enum State {
 pub struct Assignments {
     state: State,
     selected: usize,
+    /// The arrow keys scroll the text instead of selecting in the list.
+    reading: bool,
     /// The first line of the text on the screen.
     top: usize,
-    /// How far one key press scrolls, known once the text is drawn.
-    page: usize,
 }
 
 impl Assignments {
@@ -43,18 +45,24 @@ impl Assignments {
             // Nobody listens anymore when he has already gone back.
             let _ = sender.send(ask());
         });
-        Self { state: State::Loading(receiver), selected: 0, top: 0, page: 0 }
+        Self { state: State::Loading(receiver), selected: 0, reading: false, top: 0 }
     }
 
     pub fn press(&mut self, key: KeyCode) {
         match key {
+            KeyCode::Left => self.reading = false,
+            KeyCode::Right => self.reading = self.has_text(),
+            KeyCode::Up if self.reading => self.top = self.top.saturating_sub(1),
+            // Drawing stops it at the end of the text.
+            KeyCode::Down if self.reading => self.top += 1,
             KeyCode::Up => self.select(self.selected.saturating_sub(1)),
             KeyCode::Down => self.select(self.selected + 1),
-            KeyCode::PageUp => self.top = self.top.saturating_sub(self.page),
-            // Drawing stops it at the end of the text.
-            KeyCode::PageDown => self.top += self.page,
             _ => {}
         }
+    }
+
+    fn has_text(&self) -> bool {
+        matches!(&self.state, State::Loaded(assignments) if !assignments.is_empty())
     }
 
     fn select(&mut self, index: usize) {
@@ -88,10 +96,16 @@ impl Assignments {
                 Some(assignment) => {
                     let [left, right] = menu::columns(area);
                     let titles = assignments.iter().map(|a| Line::from(in_console_font(&a.title)));
-                    menu::draw_list(frame, left, " Aufgaben ", titles, self.selected);
-                    (self.top, self.page) = draw_text(frame, right, assignment, self.top);
-                    return "Hoch/Runter: wählen  Bild hoch/Bild runter: blättern  Esc: zurück"
-                        .into();
+                    let (list_border, text_border, keys) = if self.reading {
+                        (Style::new(), ACTIVE, "Hoch/Runter: blättern  Links: zur Liste  Esc: zurück")
+                    } else {
+                        (ACTIVE, Style::new(), "Hoch/Runter: wählen  Rechts: lesen  Esc: zurück")
+                    };
+                    let list = Block::bordered().title(" Aufgaben ").border_style(list_border);
+                    menu::draw_list(frame, left, list, titles, self.selected);
+                    let text = Block::bordered().border_style(text_border);
+                    self.top = draw_text(frame, right, text, assignment, self.top);
+                    return keys.into();
                 }
             },
         };
@@ -102,9 +116,15 @@ impl Assignments {
 }
 
 /// Draws the text from this line on, or from the last one that still fills the
-/// screen. Returns that line and how far to scroll for the next page.
-fn draw_text(frame: &mut Frame, area: Rect, assignment: &Assignment, top: usize) -> (usize, usize) {
-    let block = Block::bordered().title(format!(" {} ", in_console_font(&assignment.title)));
+/// screen. Returns that line.
+fn draw_text(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block,
+    assignment: &Assignment,
+    top: usize,
+) -> usize {
+    let block = block.title(format!(" {} ", in_console_font(&assignment.title)));
     let inner = block.inner(area);
     let height = usize::from(inner.height);
     let lines = markdown::to_lines(&assignment.text, inner.width.min(LONGEST_LINE).into());
@@ -112,14 +132,14 @@ fn draw_text(frame: &mut Frame, area: Rect, assignment: &Assignment, top: usize)
     let top = top.min(last_top);
 
     let block = if top < last_top {
-        block.title_bottom(" Es geht noch weiter: Bild runter ")
+        block.title_bottom(" Es geht noch weiter ")
     } else {
         block
     };
     frame.render_widget(block, area);
     let shown = lines.into_iter().skip(top).take(height);
     frame.render_widget(Text::from_iter(shown), inner);
-    (top, height.saturating_sub(KEPT_LINES).max(1))
+    top
 }
 
 /// Says why there is nothing to read. Nothing is tried again by itself here.
@@ -143,6 +163,9 @@ mod tests {
 
     use super::*;
 
+    const LIST_KEYS: &str = "Hoch/Runter: wählen  Rechts: lesen  Esc: zurück";
+    const TEXT_KEYS: &str = "Hoch/Runter: blättern  Links: zur Liste  Esc: zurück";
+
     fn loaded(assignments: &[(&str, &str)]) -> Assignments {
         let assignments = assignments
             .iter()
@@ -151,7 +174,7 @@ mod tests {
     }
 
     fn in_state(state: State) -> Assignments {
-        Assignments { state, selected: 0, top: 0, page: 0 }
+        Assignments { state, selected: 0, reading: false, top: 0 }
     }
 
     /// The screen, with room for 10 lines of text, and the keys below it.
@@ -161,6 +184,16 @@ mod tests {
         terminal.draw(|frame| keys = assignments.draw(frame, frame.area())).unwrap();
         assert!(keys.chars().count() <= 80, "{keys}");
         format!("{}{keys}", terminal.backend())
+    }
+
+    /// The titles of the boxes with a highlighted border.
+    fn highlighted(assignments: &mut Assignments) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal.draw(|frame| _ = assignments.draw(frame, frame.area())).unwrap();
+        let top_border = &terminal.backend().buffer().content()[..80];
+        let highlighted = top_border.iter().filter(|cell| cell.fg == stripes::YELLOW);
+        let text: String = highlighted.map(|cell| cell.symbol()).collect();
+        text.split(['┌', '─', '┐']).map(str::trim).filter(|t| !t.is_empty()).map(Into::into).collect()
     }
 
     /// The first and last line of a text that counts its lines.
@@ -192,7 +225,7 @@ mod tests {
                 "  Summe",
                 "┌ \"Zahlen\" - raten ─",
                 "Rate eine Zahl.",
-                "Hoch/Runter: wählen  Bild hoch/Bild runter: blättern  Esc: zurück",
+                LIST_KEYS,
             ],
         );
         for _ in 0..2 {
@@ -206,26 +239,48 @@ mod tests {
     }
 
     #[test]
+    fn switches_between_list_and_text() {
+        let mut assignments = loaded(&[("Summe", "1+2"), ("Zahlen", "3")]);
+        // Pressing the same key again changes nothing.
+        for (key, keys, active) in [
+            (KeyCode::Left, LIST_KEYS, "Aufgaben"),
+            (KeyCode::Right, TEXT_KEYS, "Summe"),
+            (KeyCode::Right, TEXT_KEYS, "Summe"),
+            (KeyCode::Left, LIST_KEYS, "Aufgaben"),
+        ] {
+            assignments.press(key);
+            assert_shows(&mut assignments, &["> Summe", "1+2", keys]);
+            assert_eq!(highlighted(&mut assignments), [active], "{key}");
+        }
+        assignments.press(KeyCode::Down);
+        assert_shows(&mut assignments, &["> Zahlen", LIST_KEYS]);
+    }
+
+    #[test]
     fn scrolls_to_both_ends() {
-        let text: Vec<String> = (1..=25).map(|number| format!("Zeile{number}  ")).collect();
+        let text: Vec<String> = (1..=12).map(|number| format!("Zeile{number}  ")).collect();
         let mut assignments = loaded(&[("Lang", &text.join("\n")), ("Kurz", "x")]);
-        let more = "Es geht noch weiter: Bild runter";
+        let more = "Es geht noch weiter";
         assert_shows(&mut assignments, &[more]);
         assert_eq!(shown_lines(&mut assignments), (1, 10));
-        for expected in [(9, 18), (16, 25), (16, 25)] {
-            assignments.press(KeyCode::PageDown);
+
+        assignments.press(KeyCode::Right);
+        for expected in [(2, 11), (3, 12), (3, 12)] {
+            assignments.press(KeyCode::Down);
             assert_eq!(shown_lines(&mut assignments), expected);
         }
         assert!(!screen(&mut assignments).contains(more));
-        for expected in [(8, 17), (1, 10), (1, 10)] {
-            assignments.press(KeyCode::PageUp);
+        for expected in [(2, 11), (1, 10), (1, 10)] {
+            assignments.press(KeyCode::Up);
             assert_eq!(shown_lines(&mut assignments), expected);
         }
+        assert_shows(&mut assignments, &["> Lang"]);
 
-        // Another one starts at its beginning, but a key without effect changes nothing.
-        assignments.press(KeyCode::PageDown);
+        // Back in the list, the text stays where it is until another one is selected.
+        assignments.press(KeyCode::Down);
+        assignments.press(KeyCode::Left);
         assignments.press(KeyCode::Up);
-        assert_eq!(shown_lines(&mut assignments), (9, 18));
+        assert_eq!(shown_lines(&mut assignments), (2, 11));
         assignments.press(KeyCode::Down);
         assert_shows(&mut assignments, &["┌ Kurz ─", "│x"]);
         assignments.press(KeyCode::Up);
@@ -245,6 +300,8 @@ mod tests {
             let mut assignments = in_state(State::Failed(problem));
             assert_shows(&mut assignments, &[" Aufgaben ", message, back]);
             assignments.press(KeyCode::Down);
+            assignments.press(KeyCode::Right);
+            assert_shows(&mut assignments, &[message, back]);
         }
     }
 
@@ -254,12 +311,13 @@ mod tests {
         let mut assignments = Assignments::load(move || answers.recv().unwrap());
         assert_shows(&mut assignments, &["Die Aufgaben werden geladen ...", "Esc: zurück"]);
         assignments.press(KeyCode::Down);
+        assignments.press(KeyCode::Right);
 
         answer.send(Ok(vec![Assignment { title: "Summe".into(), text: "1+2".into() }])).unwrap();
         while matches!(assignments.state, State::Loading(_)) {
             std::thread::yield_now();
             assignments.receive();
         }
-        assert_shows(&mut assignments, &["> Summe", "1+2"]);
+        assert_shows(&mut assignments, &["> Summe", "1+2", LIST_KEYS]);
     }
 }
