@@ -203,8 +203,9 @@ start by itself.
 
 `SAVE "name"` in Fuse stores the program in Program Tracker while Fuse keeps running: its listing, a tape, and
 its screenshot when there is one. Saving a name again adds a version there. Only BASIC programs are stored; the
-menu says so after `SAVE "name" SCREEN$` and the like. Pressing **F** in the menu marks the selected program as a
-favorite, or removes the mark. Favorites have a `♦` before their name. The web app shows only favorites.
+menu says so after `SAVE "name" SCREEN$` and the like. Pressing **T** (*teilen*) in the menu shares the
+selected program, or stops sharing it. Shared programs have a `♦` before their name. They are the favorites in
+Program Tracker, and the web app shows only these.
 
 The screenshot is the screen when the program last stopped, or when Fuse was closed while it was still
 running. Listing or editing afterwards doesn't change it, and the report, such as `0 OK, 40:1`, isn't in it.
@@ -260,7 +261,7 @@ spectrum-launcher save programs/06-ratespiel.bas ~/old-tapes/*.tzx
 
 Each program is named after its file, without the extension, and gets the `NAME.png` next to it as its
 screenshot if there is one. Storing a name again adds a version there, or changes nothing if the listing is
-still the same. A new program is no favorite, so the web app doesn't show it until it is marked with **F**. The
+still the same. A new program is not shared, so the web app doesn't show it until he presses **T**. The
 command says what became of each file. A wrong file doesn't stop the others, but a missing connection or a
 wrong token does. After fixing it, run the same command again.
 
