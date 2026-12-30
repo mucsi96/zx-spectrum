@@ -150,29 +150,23 @@ disable_unit NetworkManager-wait-online.service
 disable_unit systemd-networkd-wait-online.service
 hr
 
-# --- 3) Bluetooth (services + free the UART via overlay, added below) ------
-log "[3] Bluetooth services"
-disable_unit bluetooth.service
-disable_unit hciuart.service
-hr
-
-# --- 4) misc daemons a kiosk doesn't need ----------------------------------
-log "[4] Misc daemons"
+# --- 3) misc daemons a kiosk doesn't need ----------------------------------
+log "[3] Misc daemons"
 disable_unit triggerhappy.service
 disable_unit triggerhappy.socket
 disable_unit ModemManager.service
 hr
 
-# --- 5) background timers (reduce post-boot SD-card thrash) -----------------
-log "[5] Background timers"
+# --- 4) background timers (reduce post-boot SD-card thrash) -----------------
+log "[4] Background timers"
 for t in apt-daily.timer apt-daily-upgrade.timer man-db.timer \
          fstrim.timer e2scrub_all.timer; do
   disable_unit "$t"
 done
 hr
 
-# --- 6) swap ----------------------------------------------------------------
-log "[6] Swap (dphys-swapfile)"
+# --- 5) swap ----------------------------------------------------------------
+log "[5] Swap (dphys-swapfile)"
 if systemctl cat dphys-swapfile.service >/dev/null 2>&1; then
   swap_out="$(dphys-swapfile swapoff 2>&1)" || true
   [ -n "$swap_out" ] && printf '%s\n' "$swap_out" | sed 's/^/        /'
@@ -182,8 +176,8 @@ else
 fi
 hr
 
-# --- 7) firmware config: splash off, no boot delay, disable BT overlay -----
-log "[7] Firmware config (config.txt)"
+# --- 6) firmware config: splash off, no boot delay -------------------------
+log "[6] Firmware config (config.txt)"
 if [ -n "$CONFIG" ]; then
   cp -a "$CONFIG" "$CONFIG.boot-trim.bak.$STAMP"
   log "  backup -> $CONFIG.boot-trim.bak.$STAMP"
@@ -197,18 +191,17 @@ $MARKER
 [all]
 disable_splash=1
 boot_delay=0
-dtoverlay=disable-bt
 # <<< boot-trim additions <<<
 EOF
-    log "  appended: disable_splash=1, boot_delay=0, dtoverlay=disable-bt (under [all])"
+    log "  appended: disable_splash=1, boot_delay=0 (under [all])"
   fi
 else
   log "  config.txt not found, skipping"
 fi
 hr
 
-# --- 8) quieter kernel boot (cmdline.txt) ----------------------------------
-log "[8] Kernel cmdline (quiet)"
+# --- 7) quieter kernel boot (cmdline.txt) ----------------------------------
+log "[7] Kernel cmdline (quiet)"
 if [ -n "$CMDLINE" ] && [ -f "$CMDLINE" ]; then
   cp -a "$CMDLINE" "$CMDLINE.boot-trim.bak.$STAMP"
   log "  backup -> $CMDLINE.boot-trim.bak.$STAMP"
