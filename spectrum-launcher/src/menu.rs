@@ -1,16 +1,18 @@
 //! The fullscreen menu shown on the Spectrum's screen. Its texts are German.
 
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Margin};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::assignments::Assignments;
 use crate::basic::{self, Kind, Piece};
 use crate::library::{Library, Mark, News, Shared};
 use crate::session;
@@ -22,6 +24,7 @@ const FAVORITE: &str = "♦ ";
 
 enum Item<'a> {
     New,
+    Assignments,
     Program(&'a StoredProgram),
     ShutDown,
 }
@@ -30,6 +33,7 @@ enum Item<'a> {
 #[derive(Clone, Debug, PartialEq)]
 enum Selected {
     New,
+    Assignments,
     /// By its ID, so it stays selected when others appear before it.
     Program(String),
     ShutDown,
@@ -41,12 +45,15 @@ enum Action {
     Nothing,
     /// Start Fuse with this program, or with an empty Spectrum.
     Play(Option<StoredProgram>),
+    OpenAssignments,
     ShutDown,
     Quit,
 }
 
 struct Menu {
     selected: Selected,
+    /// Shown instead of the programs while they are open.
+    assignments: Option<Assignments>,
     /// What the last key did, or what happened since.
     message: String,
     /// He chose to switch off although programs would be lost.
@@ -54,16 +61,22 @@ struct Menu {
 }
 
 pub fn run(tracker: Tracker) -> Result<()> {
-    let shared = Shared::start(tracker);
+    let tracker = Arc::new(tracker);
+    let shared = Shared::start(tracker.clone());
     let mut terminal = ratatui::init();
     let result = stripes::set_console_palette()
         .map_err(Into::into)
-        .and_then(|()| show(&mut Menu::new(), &shared, &mut terminal));
+        .and_then(|()| show(&mut Menu::new(), &tracker, &shared, &mut terminal));
     ratatui::restore();
     result
 }
 
-fn show(menu: &mut Menu, shared: &Shared, terminal: &mut DefaultTerminal) -> Result<()> {
+fn show(
+    menu: &mut Menu,
+    tracker: &Arc<Tracker>,
+    shared: &Shared,
+    terminal: &mut DefaultTerminal,
+) -> Result<()> {
     loop {
         {
             let mut library = shared.lock();
@@ -82,6 +95,10 @@ fn show(menu: &mut Menu, shared: &Shared, terminal: &mut DefaultTerminal) -> Res
             Action::Play(program) => {
                 menu.message = play(shared, terminal, program.as_ref())?;
                 shared.update(Library::reload);
+            }
+            Action::OpenAssignments => {
+                let tracker = tracker.clone();
+                menu.assignments = Some(Assignments::load(move || tracker.assignments()));
             }
             Action::ShutDown => menu.message = shut_down(),
             Action::Quit => return Ok(()),
@@ -199,13 +216,15 @@ fn tell(news: News) -> String {
 
 fn items(library: &Library) -> Vec<Item<'_>> {
     let programs = library.programs().unwrap_or_default().iter().map(Item::Program);
-    std::iter::once(Item::New).chain(programs).chain([Item::ShutDown]).collect()
+    [Item::New, Item::Assignments].into_iter().chain(programs).chain([Item::ShutDown]).collect()
 }
 
 impl Item<'_> {
     fn is(&self, selected: &Selected) -> bool {
         match (self, selected) {
-            (Self::New, Selected::New) | (Self::ShutDown, Selected::ShutDown) => true,
+            (Self::New, Selected::New)
+            | (Self::Assignments, Selected::Assignments)
+            | (Self::ShutDown, Selected::ShutDown) => true,
             (Self::Program(program), Selected::Program(id)) => program.id == *id,
             _ => false,
         }
@@ -218,6 +237,7 @@ impl Item<'_> {
     fn to_selected(&self) -> Selected {
         match self {
             Self::New => Selected::New,
+            Self::Assignments => Selected::Assignments,
             Self::Program(program) => Selected::Program(program.id.clone()),
             Self::ShutDown => Selected::ShutDown,
         }
@@ -226,7 +246,12 @@ impl Item<'_> {
 
 impl Menu {
     fn new() -> Self {
-        Self { selected: Selected::New, message: String::new(), warned: false }
+        Self {
+            selected: Selected::New,
+            assignments: None,
+            message: String::new(),
+            warned: false,
+        }
     }
 
     /// Where the selected item is, or the first one while it isn't there.
@@ -241,14 +266,23 @@ impl Menu {
     }
 
     fn press(&mut self, key: KeyEvent, library: &mut Library) -> Action {
+        // A way out for grown-ups.
+        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+            return Action::Quit;
+        }
+        if let Some(assignments) = &mut self.assignments {
+            match key.code {
+                KeyCode::Esc => self.assignments = None,
+                code => assignments.press(code),
+            }
+            return Action::Nothing;
+        }
         let warned = std::mem::take(&mut self.warned);
         match key.code {
             KeyCode::Up => self.step(library, |index| index.saturating_sub(1)),
             KeyCode::Down => self.step(library, |index| index + 1),
             KeyCode::Enter => return self.choose(library, warned),
             KeyCode::Char('t' | 'T') => self.toggle_favorite(library),
-            // A way out for grown-ups.
-            KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => return Action::Quit,
             _ => {}
         }
         Action::Nothing
@@ -266,6 +300,7 @@ impl Menu {
         self.message.clear();
         match items[self.index(&items)] {
             Item::New => Action::Play(None),
+            Item::Assignments => Action::OpenAssignments,
             Item::Program(program) if session::bytes_of(program).is_err() => {
                 self.message = format!("Ich kann {} nicht öffnen.", program.name);
                 Action::Nothing
@@ -305,7 +340,7 @@ impl Menu {
         }
     }
 
-    fn draw(&self, frame: &mut Frame, library: &Library) {
+    fn draw(&mut self, frame: &mut Frame, library: &Library) {
         let [header, main, status, help] = Layout::vertical([
             Constraint::Length(4),
             Constraint::Fill(1),
@@ -314,19 +349,30 @@ impl Menu {
             Constraint::Length(1),
         ])
         .areas(frame.area());
-        let [left, right] =
-            Layout::horizontal([Constraint::Length(30), Constraint::Fill(1)]).areas(main);
-
         frame.render_widget(Stripes, header);
         let title = Span::from("ZX Spectrum").bold().white();
         frame.render_widget(title, header.inner(Margin::new(2, 1)));
 
+        let keys = match &mut self.assignments {
+            Some(assignments) => assignments.draw(frame, main),
+            None => self.draw_programs(frame, main, library),
+        };
+
+        let lines = state(library).into_iter().chain([self.message(library)]).map(Line::from);
+        frame.render_widget(Text::from_iter(lines).bold().fg(stripes::YELLOW), status);
+        frame.render_widget(Line::from(keys), help);
+    }
+
+    /// Draws the list and what is selected in it. Returns what the keys do.
+    fn draw_programs(&self, frame: &mut Frame, area: Rect, library: &Library) -> String {
+        let [left, right] = columns(area);
         let items = items(library);
         let index = self.index(&items);
         let mark = FAVORITE.fg(stripes::YELLOW);
         let rows = items.iter().map(|item| {
             let name = match item {
                 Item::New => "Neues Programm",
+                Item::Assignments => "Aufgaben",
                 Item::Program(program) => &program.name,
                 Item::ShutDown => "Ausschalten",
             };
@@ -334,14 +380,11 @@ impl Menu {
             let before = if item.is_favorite() { mark.clone() } else { "  ".into() };
             Line::from(vec![before, name.into()])
         });
-        let list = List::new(rows)
-            .block(Block::bordered().title(" Programme "))
-            .highlight_symbol("> ")
-            .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
-        frame.render_stateful_widget(list, left, &mut ListState::default().with_selected(Some(index)));
+        draw_list(frame, left, " Programme ", rows, index);
 
         let (title, text) = match items[index] {
             Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum.".into()),
+            Item::Assignments => ("Aufgaben", "Schau nach, was du programmieren kannst.".into()),
             Item::Program(program) => (program.name.as_str(), listing(program)),
             Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus.".into()),
         };
@@ -353,16 +396,29 @@ impl Menu {
             .block(Block::bordered().title(title));
         frame.render_widget(preview, right);
 
-        let lines = state(library).into_iter().chain([self.message(library)]).map(Line::from);
-        frame.render_widget(Text::from_iter(lines).bold().fg(stripes::YELLOW), status);
         let t = if favorite { "nicht mehr teilen" } else { "teilen" };
-        frame.render_widget(
-            Line::from(format!(
-                "Hoch/Runter: wählen  Enter: starten  T: {t}  (F10 in Fuse: zurück)"
-            )),
-            help,
-        );
+        format!("Hoch/Runter: wählen  Enter: starten  T: {t}  (F10 in Fuse: zurück)")
     }
+}
+
+/// The places for a list and for what is selected in it.
+pub fn columns(area: Rect) -> [Rect; 2] {
+    Layout::horizontal([Constraint::Length(30), Constraint::Fill(1)]).areas(area)
+}
+
+pub fn draw_list<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    rows: impl IntoIterator<Item = Line<'a>>,
+    selected: usize,
+) {
+    let list = List::new(rows)
+        .block(Block::bordered().title(title))
+        .highlight_symbol("> ")
+        .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
+    let mut state = ListState::default().with_selected(Some(selected));
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 /// The listing in color, or without if it isn't BASIC the Spectrum knows.
@@ -413,21 +469,21 @@ mod tests {
         menu.press(code.into(), library)
     }
 
-    fn drawn(menu: &Menu, library: &Library) -> Buffer {
+    fn drawn(menu: &mut Menu, library: &Library) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
         terminal.draw(|frame| menu.draw(frame, library)).unwrap();
         terminal.backend().buffer().clone()
     }
 
     /// The text and background colour of every mark on the screen.
-    fn mark_colours(menu: &Menu, library: &Library) -> Vec<(Color, Color)> {
+    fn mark_colours(menu: &mut Menu, library: &Library) -> Vec<(Color, Color)> {
         let buffer = drawn(menu, library);
         let marks = buffer.content().iter().filter(|cell| cell.symbol() == "♦");
         marks.map(|cell| (cell.fg, cell.bg)).collect()
     }
 
     /// Checks what the screen shows with 80 columns.
-    fn assert_shows(menu: &Menu, library: &Library, texts: &[&str]) {
+    fn assert_shows(menu: &mut Menu, library: &Library, texts: &[&str]) {
         let buffer = drawn(menu, library);
         let rows: Vec<String> = buffer
             .content()
@@ -445,7 +501,7 @@ mod tests {
         let mut library = loaded(&["summe"]);
         let mut menu = Menu::new();
         assert_shows(
-            &menu,
+            &mut menu,
             &library,
             &[
                 " Programme ",
@@ -455,10 +511,16 @@ mod tests {
             ],
         );
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(&menu, &library, &[">   summe", " summe ", "10 CLS"]);
+        assert_shows(
+            &mut menu,
+            &library,
+            &[">   Aufgaben", "Schau nach, was du programmieren kannst."],
+        );
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_shows(&mut menu, &library, &[">   summe", " summe ", "10 CLS"]);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(&menu, &library, &[">   Ausschalten", "Schalte den Spectrum aus."]);
+        assert_shows(&mut menu, &library, &[">   Ausschalten", "Schalte den Spectrum aus."]);
     }
 
     #[test]
@@ -467,8 +529,8 @@ mod tests {
         let text = format!("10 PRINT \"{}\";a;5\n20 REM zu", "x".repeat(60));
         let mut library = Library::default();
         library.answer(Ok(Some(vec![stored("bunt", &text)])));
-        let menu = Menu { selected: Selected::Program("id of bunt".into()), ..Menu::new() };
-        let buffer = drawn(&menu, &library);
+        let mut menu = Menu { selected: Selected::Program("id of bunt".into()), ..Menu::new() };
+        let buffer = drawn(&mut menu, &library);
         let shown: Vec<(&str, Color)> = buffer
             .content()
             .chunks(80)
@@ -506,6 +568,7 @@ mod tests {
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(None));
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         let zwei = stored("zwei", "10 CLS\n");
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(Some(zwei)));
     }
@@ -516,19 +579,20 @@ mod tests {
         library.answer(Ok(Some(vec![stored("fremd", "print(1)")])));
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
-        assert_shows(&menu, &library, &["print(1)", "Ich kann fremd nicht öffnen."]);
+        assert_shows(&mut menu, &library, &["print(1)", "Ich kann fremd nicht öffnen."]);
     }
 
     #[test]
     fn connection_comes_back() {
         let mut library = Library::default();
         let mut menu = Menu::new();
-        assert_shows(&menu, &library, &["Die Programme werden geladen ..."]);
+        assert_shows(&mut menu, &library, &["Die Programme werden geladen ..."]);
 
         library.answer(Err(Problem::NoConnection));
         assert_shows(
-            &menu,
+            &mut menu,
             &library,
             &[
                 "Keine Verbindung. Ich kann gerade keine Programme zeigen oder speichern.",
@@ -539,7 +603,7 @@ mod tests {
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(None));
 
         library.answer(Ok(Some(vec![stored("summe", "10 CLS\n")])));
-        assert_shows(&menu, &library, &["summe"]);
+        assert_shows(&mut menu, &library, &["summe"]);
         assert_eq!(state(&library), [""; 0]);
     }
 
@@ -549,12 +613,13 @@ mod tests {
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         library.reload();
-        assert_shows(&menu, &library, &[">   Neues Programm"]);
+        assert_shows(&mut menu, &library, &[">   Neues Programm"]);
         library.answer(Ok(Some(
             ["drei", "eins", "zwei"].map(|name| stored(name, "10 CLS\n")).into(),
         )));
-        assert_shows(&menu, &library, &[">   zwei"]);
+        assert_shows(&mut menu, &library, &[">   zwei"]);
     }
 
     #[test]
@@ -564,14 +629,15 @@ mod tests {
         library.answer(Err(Problem::NoConnection));
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         assert_shows(
-            &menu,
+            &mut menu,
             &library,
             &["Keine Verbindung.", "zaehlen ist noch nicht gespeichert. Lass den Spectrum an!"],
         );
 
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
-        assert_shows(&menu, &library, &["zaehlen geht dann verloren!"]);
+        assert_shows(&mut menu, &library, &["zaehlen geht dann verloren!"]);
         // Another key takes it back.
         press(&mut menu, &mut library, KeyCode::Down);
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
@@ -583,6 +649,7 @@ mod tests {
         let mut library = loaded(&[]);
         save(&mut library, "zaehlen");
         let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Enter);
         assert_eq!(menu.message(&library), warning(&["zaehlen"]));
@@ -597,7 +664,31 @@ mod tests {
         library.answer(Ok(None));
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::ShutDown);
+    }
+
+    #[test]
+    fn opens_the_assignments_and_comes_back() {
+        let mut library = loaded(&["summe"]);
+        let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::OpenAssignments);
+
+        menu.assignments = Some(Assignments::load(|| Err(Problem::NoConnection)));
+        save(&mut library, "zaehlen");
+        assert_shows(
+            &mut menu,
+            &library,
+            &[" Aufgaben ", "Esc: zurück", "zaehlen ist noch nicht gespeichert."],
+        );
+        // The keys of the programs do nothing here.
+        assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
+        press(&mut menu, &mut library, KeyCode::Char('t'));
+        assert_eq!(menu.message(&library), "");
+
+        press(&mut menu, &mut library, KeyCode::Esc);
+        assert_shows(&mut menu, &library, &[" Programme ", ">   Aufgaben"]);
     }
 
     #[test]
@@ -605,8 +696,9 @@ mod tests {
         let mut library = loaded(&["zaehlen"]);
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Char('t'));
-        assert_shows(&menu, &library, &["Wähle zuerst eins von deinen Programmen."]);
+        assert_shows(&mut menu, &library, &["Wähle zuerst eins von deinen Programmen."]);
 
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         let failed = "Das hat nicht geklappt. Es gibt keine Verbindung.";
         let mut before = ">   zaehlen";
@@ -617,10 +709,10 @@ mod tests {
             (Ok(None), ">   zaehlen", "zaehlen ist nicht mehr geteilt."),
         ] {
             press(&mut menu, &mut library, KeyCode::Char('t'));
-            assert_shows(&menu, &library, &[before, "Einen Moment ..."]);
+            assert_shows(&mut menu, &library, &[before, "Einen Moment ..."]);
             library.answer(answer);
             menu.hear(library.take_news());
-            assert_shows(&menu, &library, &[row, message]);
+            assert_shows(&mut menu, &library, &[row, message]);
             before = row;
         }
     }
@@ -632,32 +724,34 @@ mod tests {
         library.answer(Ok(Some(vec![ratespiel, stored("summe", "10 CLS\n")])));
         let mut menu = Menu::new();
         assert_shows(
-            &menu,
+            &mut menu,
             &library,
             &[
                 "│>   Neues Programm ",
+                "│    Aufgaben ",
                 "│  ♦ ratespiel ",
                 "│    summe ",
                 "│    Ausschalten ",
                 "T: teilen ",
             ],
         );
-        assert_eq!(mark_colours(&menu, &library), [(stripes::YELLOW, Color::Reset)]);
+        assert_eq!(mark_colours(&mut menu, &library), [(stripes::YELLOW, Color::Reset)]);
 
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         assert_shows(
-            &menu,
+            &mut menu,
             &library,
             &["│> ♦ ratespiel ", "┌ ♦ ratespiel ─", "T: nicht mehr teilen ", "(F10 in Fuse: zurück)"],
         );
         // First in the title, then in the selected row.
         assert_eq!(
-            mark_colours(&menu, &library),
+            mark_colours(&mut menu, &library),
             [(stripes::YELLOW, Color::Reset), (Color::Black, stripes::YELLOW)]
         );
 
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(&menu, &library, &["│>   summe ", "┌ summe ─", "T: teilen "]);
+        assert_shows(&mut menu, &library, &["│>   summe ", "┌ summe ─", "T: teilen "]);
     }
 
     #[test]

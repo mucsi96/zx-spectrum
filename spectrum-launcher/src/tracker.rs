@@ -1,11 +1,12 @@
-//! The programs kept in Program Tracker: reading, saving and marking them.
+//! What the Spectrum asks Program Tracker for: reading, saving and marking
+//! programs, and reading assignments.
 
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::de::Error as _;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use ureq::http::Request;
@@ -15,6 +16,7 @@ use crate::settings::Server;
 
 const PROGRAMS: &str = "/api/device/programs";
 const FAVORITE: &str = "/api/device/programs/favorite";
+const ASSIGNMENTS: &str = "/api/device/assignments";
 
 /// A program to be saved under its name.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +57,14 @@ pub struct StoredProgram {
     pub tape: Option<Vec<u8>>,
 }
 
+/// Something to program, written by the owner of Program Tracker.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Assignment {
+    pub title: String,
+    /// Markdown.
+    pub text: String,
+}
+
 /// Why Program Tracker did not do what it was asked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
@@ -81,8 +91,12 @@ impl Tracker {
 
     /// Every program by name, favorite or not.
     pub fn programs(&self) -> Result<Vec<StoredProgram>, Problem> {
-        let (status, body) = self.request("GET", PROGRAMS, ())?;
-        serde_json::from_slice(&body).map_err(|_| Problem::Unexpected(status))
+        self.read(PROGRAMS)
+    }
+
+    /// Every assignment with its text, newest first.
+    pub fn assignments(&self) -> Result<Vec<Assignment>, Problem> {
+        self.read(ASSIGNMENTS)
     }
 
     /// Stores the program as the latest version of its name.
@@ -96,6 +110,11 @@ impl Tracker {
         let mark = serde_json::json!({ "id": id, "favorite": favorite });
         self.request("PUT", FAVORITE, mark.to_string())?;
         Ok(())
+    }
+
+    fn read<T: DeserializeOwned>(&self, path: &str) -> Result<T, Problem> {
+        let (status, body) = self.request("GET", path, ())?;
+        serde_json::from_slice(&body).map_err(|_| Problem::Unexpected(status))
     }
 
     /// The status and body of a successful answer.
@@ -238,7 +257,7 @@ mod tests {
     }
 
     /// What each request says when the server gives this answer.
-    fn problems(status: u16, body: &str) -> [Problem; 3] {
+    fn problems(status: u16, body: &str) -> [Problem; 4] {
         let ask = |request: fn(&Tracker) -> Option<Problem>| {
             let (tracker, server) = answering(status, body);
             let problem = request(&tracker).expect("should be a problem");
@@ -247,6 +266,7 @@ mod tests {
         };
         [
             ask(|tracker| tracker.programs().err()),
+            ask(|tracker| tracker.assignments().err()),
             ask(|tracker| tracker.save(&program()).err()),
             ask(|tracker| tracker.set_favorite("7d0f", true).err()),
         ]
@@ -288,6 +308,22 @@ mod tests {
         ];
         assert_eq!(tracker.programs().unwrap(), expected);
         assert_authorized(&server.join().unwrap(), "get /api/device/programs");
+    }
+
+    #[test]
+    fn lists_assignments() {
+        let answer = json!([
+            {
+                "id": "7d0f", "title": "Zahlen raten", "sentAt": "2026-12-30T10:00:00Z",
+                "text": "Rate eine **Zahl**.",
+            },
+            { "id": "2f5e", "title": "Summe", "sentAt": "2026-12-24T10:00:00Z", "text": "1+2" },
+        ]);
+        let (tracker, server) = answering(200, answer.to_string());
+        let expected = [("Zahlen raten", "Rate eine **Zahl**."), ("Summe", "1+2")]
+            .map(|(title, text)| Assignment { title: title.into(), text: text.into() });
+        assert_eq!(tracker.assignments().unwrap(), expected);
+        assert_authorized(&server.join().unwrap(), "get /api/device/assignments");
     }
 
     #[test]
