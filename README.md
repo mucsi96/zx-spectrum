@@ -227,6 +227,11 @@ correct the text. To point out a change, send a new message. The menu looks for 
 is closed, when he opens the list, and once a minute. Without a connection he can still read those already loaded. What
 he reads then is sent once the connection is back, and is unread again if the Spectrum is switched off before.
 
+**D** (*drucken*) prints the selected message on A4 with its title, once the
+[printer is set up](#setting-up-the-printer). Preparing the page takes several seconds. The menu stays usable meanwhile,
+and pressing D again doesn't print it twice. When the menu says *Unterwegs zum Drucker*, CUPS has the page and waits if
+the printer is off. HTML and pictures are treated as on the screen, so printing loads nothing from outside.
+
 **The Spectrum needs a connection.** Without one, the menu says so and can't open programs, and tries again every
 5 seconds. What he saves then waits in memory and is stored once the connection is back, but **it is lost if the
 Spectrum is switched off before**. The menu says what is not saved yet, and asks before switching off. A
@@ -281,7 +286,7 @@ wrong token does. After fixing it, run the same command again.
 
 #### Setting up the printer
 
-This prepares the Pi for printing messages; the menu can't print them yet. It needs a printer on the same network that
+The menu needs this to print messages. It takes a printer on the same network that
 speaks AirPrint, which needs no driver. CUPS sends the pages to it, and WeasyPrint lays them out. Without
 `--no-install-recommends`, `apt` also brings scanner drivers and a service that looks for printers all the time.
 
@@ -304,7 +309,8 @@ Print a test page, and check that it comes out on A4 with its umlauts:
 echo '<meta charset="utf-8"><style>@page { size: A4 }</style><h1>Testseite: ä ö ü ß</h1>' | weasyprint - - | lp
 ```
 
-`lpstat -t` shows the default printer and what is waiting for it. CUPS starts only when something is printed, so it
+`lpstat -t` shows the default printer and what is waiting for it. Look there first when the menu says
+*Das Drucken hat nicht geklappt*. CUPS starts only when something is printed, so it
 doesn't slow down the boot.
 
 #### Fuse with the patch

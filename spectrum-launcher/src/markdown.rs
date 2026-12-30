@@ -19,11 +19,16 @@ const COLUMN_GAP: usize = 2;
 
 type Glyph = (char, Style);
 
+/// What messages can contain, the same on the screen and on paper.
+pub fn parse(markdown: &str) -> Parser<'_> {
+    Parser::new_ext(markdown, Options::ENABLE_TABLES)
+}
+
 /// The text as styled lines. HTML and task lists stay as they are written, and a
 /// picture is only its description.
 pub fn to_lines(markdown: &str, width: usize) -> Vec<Line<'static>> {
     let mut page = Page { width, ..Page::default() };
-    for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
+    for event in parse(markdown) {
         page.add(event);
     }
     page.lines
