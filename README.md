@@ -279,6 +279,34 @@ still the same. A new program is not shared, so the web app doesn't show it unti
 command says what became of each file. A wrong file doesn't stop the others, but a missing connection or a
 wrong token does. After fixing it, run the same command again.
 
+#### Setting up the printer
+
+This prepares the Pi for printing messages; the menu can't print them yet. It needs a printer on the same network that
+speaks AirPrint, which needs no driver. CUPS sends the pages to it, and WeasyPrint lays them out. Without
+`--no-install-recommends`, `apt` also brings scanner drivers and a service that looks for printers all the time.
+
+```bash
+sudo apt install --no-install-recommends cups weasyprint
+sudo lpinfo --include-schemes dnssd -v    # lists the printers that are switched on
+```
+
+Copy the address of yours, which starts with `dnssd://`. It contains the printer's name instead of its IP address, so it
+stays right when the router gives the printer a new one. Make it the default printer:
+
+```bash
+sudo lpadmin -p printer -E -m everywhere -v 'dnssd://Example%20Printer._ipp._tcp.local/?uuid=...'
+sudo lpadmin -d printer
+```
+
+Print a test page, and check that it comes out on A4 with its umlauts:
+
+```bash
+echo '<meta charset="utf-8"><style>@page { size: A4 }</style><h1>Testseite: ä ö ü ß</h1>' | weasyprint - - | lp
+```
+
+`lpstat -t` shows the default printer and what is waiting for it. CUPS starts only when something is printed, so it
+doesn't slow down the boot.
+
 #### Fuse with the patch
 
 Build it from a fresh copy of the source, and keep the installed Fuse to be able to go back. The packages and
