@@ -204,7 +204,7 @@ start by itself.
 `SAVE "name"` in Fuse stores the program in Program Tracker while Fuse keeps running: its listing, a tape, and
 its screenshot when there is one. Saving a name again adds a version there. Only BASIC programs are stored; the
 menu says so after `SAVE "name" SCREEN$` and the like. Pressing **F** in the menu marks the selected program as a
-favorite, or removes the mark. The web app shows only favorites.
+favorite, or removes the mark. Favorites have a `♦` before their name. The web app shows only favorites.
 
 The screenshot is the screen when the program last stopped, or when Fuse was closed while it was still
 running. Listing or editing afterwards doesn't change it, and the report, such as `0 OK, 40:1`, isn't in it.
