@@ -17,6 +17,9 @@ use crate::session;
 use crate::stripes::{self, Stripes};
 use crate::tracker::{Problem, StoredProgram, Tracker};
 
+/// Marks a favorite. Hardly any console font has a star or heart.
+const FAVORITE: &str = "♦ ";
+
 enum Item<'a> {
     New,
     Program(&'a StoredProgram),
@@ -208,6 +211,10 @@ impl Item<'_> {
         }
     }
 
+    fn is_favorite(&self) -> bool {
+        matches!(self, Self::Program(program) if program.favorite)
+    }
+
     fn to_selected(&self) -> Selected {
         match self {
             Self::New => Selected::New,
@@ -316,12 +323,18 @@ impl Menu {
 
         let items = items(library);
         let index = self.index(&items);
-        let names = items.iter().map(|item| match item {
-            Item::New => "Neues Programm",
-            Item::Program(program) => &program.name,
-            Item::ShutDown => "Ausschalten",
+        let mark = FAVORITE.fg(stripes::YELLOW);
+        let rows = items.iter().map(|item| {
+            let name = match item {
+                Item::New => "Neues Programm",
+                Item::Program(program) => &program.name,
+                Item::ShutDown => "Ausschalten",
+            };
+            // As wide as the mark, so the names stay aligned.
+            let before = if item.is_favorite() { mark.clone() } else { "  ".into() };
+            Line::from(vec![before, name.into()])
         });
-        let list = List::new(names)
+        let list = List::new(rows)
             .block(Block::bordered().title(" Programme "))
             .highlight_symbol("> ")
             .highlight_style(Style::new().fg(Color::Black).bg(stripes::YELLOW));
@@ -332,15 +345,21 @@ impl Menu {
             Item::Program(program) => (program.name.as_str(), listing(program)),
             Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus.".into()),
         };
+        let favorite = items[index].is_favorite();
+        let before = if favorite { mark } else { "".into() };
+        let title = Line::from(vec![" ".into(), before, title.into(), " ".into()]);
         let preview = Paragraph::new(text)
             .wrap(Wrap { trim: false })
-            .block(Block::bordered().title(format!(" {title} ")));
+            .block(Block::bordered().title(title));
         frame.render_widget(preview, right);
 
         let lines = state(library).into_iter().chain([self.message(library)]).map(Line::from);
         frame.render_widget(Text::from_iter(lines).bold().fg(stripes::YELLOW), status);
+        let f = if favorite { "kein Favorit" } else { "Favorit" };
         frame.render_widget(
-            Line::from("Hoch/Runter: wählen   Enter: starten   F: Favorit   (F10 in Fuse: zurück)"),
+            Line::from(format!(
+                "Hoch/Runter: wählen   Enter: starten   F: {f}   (F10 in Fuse: zurück)"
+            )),
             help,
         );
     }
@@ -400,6 +419,13 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    /// The text and background colour of every mark on the screen.
+    fn mark_colours(menu: &Menu, library: &Library) -> Vec<(Color, Color)> {
+        let buffer = drawn(menu, library);
+        let marks = buffer.content().iter().filter(|cell| cell.symbol() == "♦");
+        marks.map(|cell| (cell.fg, cell.bg)).collect()
+    }
+
     /// Checks what the screen shows with 80 columns.
     fn assert_shows(menu: &Menu, library: &Library, texts: &[&str]) {
         let buffer = drawn(menu, library);
@@ -429,10 +455,10 @@ mod tests {
             ],
         );
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(&menu, &library, &["> summe", " summe ", "10 CLS"]);
+        assert_shows(&menu, &library, &[">   summe", " summe ", "10 CLS"]);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
-        assert_shows(&menu, &library, &["> Ausschalten", "Schalte den Spectrum aus."]);
+        assert_shows(&menu, &library, &[">   Ausschalten", "Schalte den Spectrum aus."]);
     }
 
     #[test]
@@ -524,11 +550,11 @@ mod tests {
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         library.reload();
-        assert_shows(&menu, &library, &["> Neues Programm"]);
+        assert_shows(&menu, &library, &[">   Neues Programm"]);
         library.answer(Ok(Some(
             ["drei", "eins", "zwei"].map(|name| stored(name, "10 CLS\n")).into(),
         )));
-        assert_shows(&menu, &library, &["> zwei"]);
+        assert_shows(&menu, &library, &[">   zwei"]);
     }
 
     #[test]
@@ -582,16 +608,56 @@ mod tests {
         assert_shows(&menu, &library, &["Wähle zuerst eins von deinen Programmen."]);
 
         press(&mut menu, &mut library, KeyCode::Down);
-        for (answer, expected) in [
-            (Ok(None), "zaehlen ist jetzt ein Favorit!"),
-            (Err(Problem::NoConnection), "Das hat nicht geklappt. Es gibt keine Verbindung."),
-            (Ok(None), "zaehlen ist kein Favorit mehr."),
+        let failed = "Das hat nicht geklappt. Es gibt keine Verbindung.";
+        let mut before = ">   zaehlen";
+        for (answer, row, message) in [
+            (Err(Problem::NoConnection), ">   zaehlen", failed),
+            (Ok(None), "> ♦ zaehlen", "zaehlen ist jetzt ein Favorit!"),
+            (Err(Problem::NoConnection), "> ♦ zaehlen", failed),
+            (Ok(None), ">   zaehlen", "zaehlen ist kein Favorit mehr."),
         ] {
             press(&mut menu, &mut library, KeyCode::Char('f'));
+            assert_shows(&menu, &library, &[before, "Einen Moment ..."]);
             library.answer(answer);
             menu.hear(library.take_news());
-            assert_shows(&menu, &library, &["> zaehlen", expected]);
+            assert_shows(&menu, &library, &[row, message]);
+            before = row;
         }
+    }
+
+    #[test]
+    fn favorites_have_a_mark_and_names_stay_aligned() {
+        let mut library = Library::default();
+        let ratespiel = StoredProgram { favorite: true, ..stored("ratespiel", "10 CLS\n") };
+        library.answer(Ok(Some(vec![ratespiel, stored("summe", "10 CLS\n")])));
+        let mut menu = Menu::new();
+        assert_shows(
+            &menu,
+            &library,
+            &[
+                "│>   Neues Programm ",
+                "│  ♦ ratespiel ",
+                "│    summe ",
+                "│    Ausschalten ",
+                "F: Favorit ",
+            ],
+        );
+        assert_eq!(mark_colours(&menu, &library), [(stripes::YELLOW, Color::Reset)]);
+
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_shows(
+            &menu,
+            &library,
+            &["│> ♦ ratespiel ", "┌ ♦ ratespiel ─", "F: kein Favorit ", "(F10 in Fuse: zurück)"],
+        );
+        // First in the title, then in the selected row.
+        assert_eq!(
+            mark_colours(&menu, &library),
+            [(stripes::YELLOW, Color::Reset), (Color::Black, stripes::YELLOW)]
+        );
+
+        press(&mut menu, &mut library, KeyCode::Down);
+        assert_shows(&menu, &library, &["│>   summe ", "┌ summe ─", "F: Favorit "]);
     }
 
     #[test]
