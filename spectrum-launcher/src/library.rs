@@ -162,7 +162,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn start(tracker: Tracker) -> Arc<Self> {
+    pub fn start(tracker: Arc<Tracker>) -> Arc<Self> {
         let shared = Arc::new(Self { library: Mutex::default(), changed: Condvar::new() });
         let worker = shared.clone();
         std::thread::spawn(move || worker.work(&tracker));
