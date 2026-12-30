@@ -1,5 +1,5 @@
 //! What the Spectrum asks Program Tracker for: reading, saving and marking
-//! programs, and reading assignments.
+//! programs, and reading messages.
 
 use std::fmt::{self, Display, Formatter};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use crate::settings::Server;
 
 const PROGRAMS: &str = "/api/device/programs";
 const FAVORITE: &str = "/api/device/programs/favorite";
-const ASSIGNMENTS: &str = "/api/device/assignments";
+const MESSAGES: &str = "/api/device/messages";
 
 /// A program to be saved under its name.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,9 +57,9 @@ pub struct StoredProgram {
     pub tape: Option<Vec<u8>>,
 }
 
-/// Something to program, written by the owner of Program Tracker.
+/// Written to him by the owner of Program Tracker.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Assignment {
+pub struct Message {
     pub title: String,
     /// Markdown.
     pub text: String,
@@ -94,9 +94,9 @@ impl Tracker {
         self.read(PROGRAMS)
     }
 
-    /// Every assignment with its text, newest first.
-    pub fn assignments(&self) -> Result<Vec<Assignment>, Problem> {
-        self.read(ASSIGNMENTS)
+    /// Every message with its text, newest first.
+    pub fn messages(&self) -> Result<Vec<Message>, Problem> {
+        self.read(MESSAGES)
     }
 
     /// Stores the program as the latest version of its name.
@@ -266,7 +266,7 @@ mod tests {
         };
         [
             ask(|tracker| tracker.programs().err()),
-            ask(|tracker| tracker.assignments().err()),
+            ask(|tracker| tracker.messages().err()),
             ask(|tracker| tracker.save(&program()).err()),
             ask(|tracker| tracker.set_favorite("7d0f", true).err()),
         ]
@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_assignments() {
+    fn lists_messages() {
         let answer = json!([
             {
                 "id": "7d0f", "title": "Zahlen raten", "sentAt": "2026-12-30T10:00:00Z",
@@ -321,9 +321,9 @@ mod tests {
         ]);
         let (tracker, server) = answering(200, answer.to_string());
         let expected = [("Zahlen raten", "Rate eine **Zahl**."), ("Summe", "1+2")]
-            .map(|(title, text)| Assignment { title: title.into(), text: text.into() });
-        assert_eq!(tracker.assignments().unwrap(), expected);
-        assert_authorized(&server.join().unwrap(), "get /api/device/assignments");
+            .map(|(title, text)| Message { title: title.into(), text: text.into() });
+        assert_eq!(tracker.messages().unwrap(), expected);
+        assert_authorized(&server.join().unwrap(), "get /api/device/messages");
     }
 
     #[test]
