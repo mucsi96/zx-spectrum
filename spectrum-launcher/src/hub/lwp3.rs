@@ -73,7 +73,6 @@ fn part(number: u16) -> Part {
 }
 
 /// Runs a port with this power, from -100 to 100. 0 stops it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the keys that drive a port come next"))]
 pub fn run(port: usize, power: i8) -> [u8; 8] {
     let [power] = power.to_le_bytes();
     [0x08, 0x00, 0x81, port as u8, 0x11, 0x51, 0x00, power]

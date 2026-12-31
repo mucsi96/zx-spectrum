@@ -59,6 +59,9 @@ enum Action {
     Play(Option<StoredProgram>),
     Print(Message),
     Disconnect(hub::Id),
+    /// Run this port of a hub at this speed.
+    Run(hub::Id, usize, i8),
+    StopAll,
     ShutDown,
     Quit,
 }
@@ -85,6 +88,10 @@ pub fn run(tracker: Tracker) -> Result<()> {
         .map_err(Into::into)
         .and_then(|()| show(&mut Menu::new(), &library, &inbox, &hubs, &mut terminal));
     ratatui::restore();
+    // Ctrl+C also leaves the hubs. Their thread ends with the menu, so it gets
+    // a moment to stop them.
+    hubs.stop_all();
+    std::thread::sleep(Duration::from_millis(500));
     result
 }
 
@@ -132,6 +139,8 @@ fn show(
             }
             Action::Print(message) => menu.notice = preparing(printer.print(&message)),
             Action::Disconnect(hub) => hubs.disconnect(hub),
+            Action::Run(hub, port, speed) => hubs.run(hub, port, speed),
+            Action::StopAll => hubs.stop_all(),
             Action::ShutDown => menu.notice = shut_down(),
             Action::Quit => return Ok(()),
         }
@@ -349,9 +358,24 @@ impl Menu {
         }
         if let Some(technic_hub) = &mut self.technic_hub {
             match key.code {
-                KeyCode::Esc => self.technic_hub = None,
+                KeyCode::Esc => {
+                    self.technic_hub = None;
+                    return Action::StopAll;
+                }
+                KeyCode::Char(' ') => return Action::StopAll,
+                KeyCode::Up | KeyCode::Down => {
+                    let steps = if key.code == KeyCode::Up { 1 } else { -1 };
+                    if let Some((hub, port, speed)) = technic_hub.drive(steps, &hubs.hubs) {
+                        self.notice.clear();
+                        return Action::Run(hub, port, speed);
+                    }
+                    // Without a hub, the page says what to do.
+                    if !hubs.hubs.is_empty() {
+                        self.notice = "Steck zuerst einen Motor oder ein Licht an.".into();
+                    }
+                }
                 KeyCode::Char('x' | 'X') => {
-                    if let Some(hub) = technic_hub.selected(&hubs.hubs) {
+                    if let Some(hub) = technic_hub.selected_hub(&hubs.hubs) {
                         self.notice = disconnected(&hub.name);
                         return Action::Disconnect(hub.id);
                     }
@@ -542,7 +566,8 @@ mod tests {
 
     use super::*;
     use crate::library::Change;
-    use crate::technic_hub::tests::hub;
+    use crate::hub::Part;
+    use crate::technic_hub::tests::{hub, port};
     use crate::tracker::Program;
 
     fn stored(name: &str, listing: &str) -> StoredProgram {
@@ -918,6 +943,32 @@ mod tests {
         assert_shows_with(&mut menu, &none, &[">   Technic Hub  "]);
         menu.hear([hub::News::Lost("Kran".into())].into_iter().map(tell_of_hub));
         assert_shows_with(&mut menu, &none, &["Kran ist nicht mehr verbunden."]);
+    }
+
+    #[test]
+    fn drives_and_stops_what_is_plugged_in() {
+        let mut library = loaded(&["summe"]);
+        let mut menu = Menu { technic_hub: Some(TechnicHub::default()), ..Menu::new() };
+        let mut press = |menu: &mut Menu, hubs: &hub::State, key: KeyCode| {
+            menu.press(key.into(), &mut library, &mut Inbox::default(), hubs)
+        };
+        let mut state = hub::State { bluetooth_works: true, hubs: vec![hub(1, "Kran")] };
+        let id = state.hubs[0].id;
+        let plug_in = "Steck zuerst einen Motor oder ein Licht an.";
+        for key in [KeyCode::Up, KeyCode::Down] {
+            menu.notice.clear();
+            assert_eq!(press(&mut menu, &state, key), Action::Nothing);
+            assert_shows_with(&mut menu, &state, &[plug_in]);
+        }
+
+        state.hubs[0].ports[1] = port(Part::LargeMotor, 0);
+        assert_eq!(press(&mut menu, &state, KeyCode::Up), Action::Run(id, 1, 1));
+        assert_eq!(menu.notice, "");
+        assert_eq!(press(&mut menu, &state, KeyCode::Down), Action::Run(id, 1, -1));
+        assert_eq!(press(&mut menu, &state, KeyCode::Char(' ')), Action::StopAll);
+        assert!(menu.technic_hub.is_some());
+        assert_eq!(press(&mut menu, &state, KeyCode::Esc), Action::StopAll);
+        assert!(menu.technic_hub.is_none());
     }
 
     #[test]
