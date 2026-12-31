@@ -245,6 +245,10 @@ into Fuse, and the menu shows how many are, as in **Technic Hub (1)**. While the
 so he can use it with the LEGO app. A hub he disconnected is connected again only after it was off for at least
 10 seconds, while the page is open.
 
+If the connection is lost, the hub stops its motors by itself: when the Pi lost power, they stood still within
+2 seconds. After X they turn for 2 to 3 seconds more, because Bluetooth takes that long to end the connection. Press
+Space first to stop them at once.
+
 **The Spectrum needs a connection.** Without one, the menu says so and can't open programs, and tries again every
 5 seconds. What he saves then waits in memory and is stored once the connection is back, but **it is lost if the
 Spectrum is switched off before**. The menu says what is not saved yet, and asks before switching off. A
