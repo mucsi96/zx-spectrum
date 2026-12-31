@@ -234,7 +234,8 @@ the printer is off. HTML and pictures are treated as on the screen, so printing 
 
 **Technic Hub** connects LEGO Technic hubs (88012), once
 [Bluetooth is on](#turning-bluetooth-on-again). While it is open, he presses the green button on a hub, and it is
-connected without a code. The menu shows its battery level and what is plugged into ports A to D.
+connected without a code. The menu shows its battery level and what is plugged into ports A to D. At most five hubs are
+connected at once; another one is left alone until one of them is gone.
 
 Left and Right choose a port with something plugged in, also on the next hub. Up and Down change its speed by one of six
 steps, up to full power in either direction; `↑3/6` is step 3 of 6 in the direction of Up. Against the running direction,
