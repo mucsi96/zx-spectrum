@@ -14,6 +14,7 @@ use ratatui::{DefaultTerminal, Frame};
 
 use crate::background::{Remote, Shared};
 use crate::basic::{self, Kind, Piece};
+use crate::hub::{self, Hubs};
 use crate::inbox::{self, Inbox};
 use crate::library::{Library, Mark, News};
 use crate::markdown::in_console_font;
@@ -21,16 +22,20 @@ use crate::messages::Messages;
 use crate::printer::Printer;
 use crate::session;
 use crate::stripes::{self, Stripes};
+use crate::technic_hub::TechnicHub;
 use crate::tracker::{Message, Problem, StoredProgram, Tracker};
 
 /// Marks a favorite, which the menu calls shared. Hardly any console font has a star or heart.
 const FAVORITE: &str = "♦ ";
 /// Yellow already means selected or shared.
 pub const UNREAD: Style = Style::new().fg(stripes::GREEN).add_modifier(Modifier::BOLD);
+/// The border of the box that the arrow keys act on.
+pub const ACTIVE: Style = Style::new().fg(stripes::YELLOW);
 
 enum Item<'a> {
     New,
     Messages,
+    TechnicHub,
     Program(&'a StoredProgram),
     ShutDown,
 }
@@ -40,6 +45,7 @@ enum Item<'a> {
 enum Selected {
     New,
     Messages,
+    TechnicHub,
     /// By its ID, so it stays selected when others appear before it.
     Program(String),
     ShutDown,
@@ -52,6 +58,7 @@ enum Action {
     /// Start Fuse with this program, or with an empty Spectrum.
     Play(Option<StoredProgram>),
     Print(Message),
+    Disconnect(hub::Id),
     ShutDown,
     Quit,
 }
@@ -60,6 +67,8 @@ struct Menu {
     selected: Selected,
     /// Shown instead of the programs while they are open.
     messages: Option<Messages>,
+    /// The same for the hubs.
+    technic_hub: Option<TechnicHub>,
     /// What the last key did, or what happened since.
     notice: String,
     /// He chose to switch off although programs would be lost.
@@ -70,10 +79,11 @@ pub fn run(tracker: Tracker) -> Result<()> {
     let tracker = Arc::new(tracker);
     let library = Shared::start(tracker.clone());
     let inbox = inbox::start(tracker);
+    let hubs = Hubs::start();
     let mut terminal = ratatui::init();
     let result = stripes::set_console_palette()
         .map_err(Into::into)
-        .and_then(|()| show(&mut Menu::new(), &library, &inbox, &mut terminal));
+        .and_then(|()| show(&mut Menu::new(), &library, &inbox, &hubs, &mut terminal));
     ratatui::restore();
     result
 }
@@ -82,6 +92,7 @@ fn show(
     menu: &mut Menu,
     shared_library: &Shared<Library>,
     shared_inbox: &Shared<Inbox>,
+    hubs: &Hubs,
     terminal: &mut DefaultTerminal,
 ) -> Result<()> {
     let mut printer = Printer::default();
@@ -89,11 +100,13 @@ fn show(
         if let Some(result) = printer.take_result() {
             menu.notice = printed(result);
         }
+        menu.hear(hubs.take_news().into_iter().map(tell_of_hub));
+        let hub_state = hubs.state();
         {
             let mut library = shared_library.lock();
-            menu.hear(library.take_news());
+            menu.hear(library.take_news().into_iter().map(tell));
             let inbox = shared_inbox.lock();
-            terminal.draw(|frame| menu.draw(frame, &library, &inbox))?;
+            terminal.draw(|frame| menu.draw(frame, &library, &inbox, &hub_state))?;
         }
         if !event::poll(Duration::from_millis(200))? {
             continue;
@@ -102,16 +115,23 @@ fn show(
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        let action = shared_library
-            .update(|library| shared_inbox.update(|inbox| menu.press(key, library, inbox)));
+        let action = shared_library.update(|library| {
+            shared_inbox.update(|inbox| menu.press(key, library, inbox, &hub_state))
+        });
+        hubs.search(menu.technic_hub.is_some());
         match action {
             Action::Nothing => {}
             Action::Play(program) => {
-                menu.notice = play(shared_library, terminal, program.as_ref())?;
+                let not_stored = play(shared_library, terminal, program.as_ref())?;
+                // Said together, because both happened while he didn't see the menu.
+                let news = hubs.take_news().into_iter().map(tell_of_hub);
+                menu.notice.clear();
+                menu.hear(not_stored.into_iter().chain(news));
                 shared_library.update(Library::reload);
                 shared_inbox.update(Inbox::reload);
             }
             Action::Print(message) => menu.notice = preparing(printer.print(&message)),
+            Action::Disconnect(hub) => hubs.disconnect(hub),
             Action::ShutDown => menu.notice = shut_down(),
             Action::Quit => return Ok(()),
         }
@@ -123,7 +143,7 @@ fn play(
     library: &Shared<Library>,
     terminal: &mut DefaultTerminal,
     open: Option<&StoredProgram>,
-) -> Result<String> {
+) -> Result<Vec<String>> {
     let programs = library.lock().programs().unwrap_or_default().to_vec();
     ratatui::restore();
     let played = session::play(&programs, open, |change| {
@@ -136,8 +156,8 @@ fn play(
         event::read()?;
     }
     Ok(match played {
-        Ok(not_basic) => not_basic.iter().map(|name| not_stored(name)).collect::<Vec<_>>().join(" "),
-        Err(_) => "Ich kann Fuse nicht starten.".into(),
+        Ok(not_basic) => not_basic.iter().map(|name| not_stored(name)).collect(),
+        Err(_) => vec!["Ich kann Fuse nicht starten.".into()],
     })
 }
 
@@ -226,6 +246,17 @@ fn tell(news: News) -> String {
     }
 }
 
+fn tell_of_hub(news: hub::News) -> String {
+    match news {
+        hub::News::Connected(name) => format!("{} ist verbunden!", in_console_font(&name)),
+        hub::News::Lost(name) => format!("{} ist nicht mehr verbunden.", in_console_font(&name)),
+    }
+}
+
+fn disconnected(name: &str) -> String {
+    format!("{} ist getrennt, bis du ihn aus- und wieder einschaltest.", in_console_font(name))
+}
+
 // A title can be longer than the line, so it comes last.
 fn preparing(title: &str) -> String {
     format!("Ich bereite den Druck vor: {}", in_console_font(title))
@@ -240,7 +271,7 @@ fn printed(result: Result<String>) -> String {
 
 fn items(library: &Library) -> Vec<Item<'_>> {
     let programs = library.programs().unwrap_or_default().iter().map(Item::Program);
-    [Item::New, Item::Messages].into_iter().chain(programs).chain([Item::ShutDown]).collect()
+    [Item::New, Item::Messages, Item::TechnicHub].into_iter().chain(programs).chain([Item::ShutDown]).collect()
 }
 
 impl Item<'_> {
@@ -248,6 +279,7 @@ impl Item<'_> {
         match (self, selected) {
             (Self::New, Selected::New)
             | (Self::Messages, Selected::Messages)
+            | (Self::TechnicHub, Selected::TechnicHub)
             | (Self::ShutDown, Selected::ShutDown) => true,
             (Self::Program(program), Selected::Program(id)) => program.id == *id,
             _ => false,
@@ -262,6 +294,7 @@ impl Item<'_> {
         match self {
             Self::New => Selected::New,
             Self::Messages => Selected::Messages,
+            Self::TechnicHub => Selected::TechnicHub,
             Self::Program(program) => Selected::Program(program.id.clone()),
             Self::ShutDown => Selected::ShutDown,
         }
@@ -273,6 +306,7 @@ impl Menu {
         Self {
             selected: Selected::New,
             messages: None,
+            technic_hub: None,
             notice: String::new(),
             warned: false,
         }
@@ -283,13 +317,21 @@ impl Menu {
         items.iter().position(|item| item.is(&self.selected)).unwrap_or(0)
     }
 
-    fn hear(&mut self, news: Vec<News>) {
+    /// Shows these sentences instead of the notice, if there are any.
+    fn hear(&mut self, news: impl Iterator<Item = String>) {
+        let news: Vec<_> = news.collect();
         if !news.is_empty() {
-            self.notice = news.into_iter().map(tell).collect::<Vec<_>>().join(" ");
+            self.notice = news.join(" ");
         }
     }
 
-    fn press(&mut self, key: KeyEvent, library: &mut Library, inbox: &mut Inbox) -> Action {
+    fn press(
+        &mut self,
+        key: KeyEvent,
+        library: &mut Library,
+        inbox: &mut Inbox,
+        hubs: &hub::State,
+    ) -> Action {
         // A way out for grown-ups.
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
             return Action::Quit;
@@ -302,6 +344,19 @@ impl Menu {
                     return message.map_or(Action::Nothing, Action::Print);
                 }
                 code => messages.press(code, inbox),
+            }
+            return Action::Nothing;
+        }
+        if let Some(technic_hub) = &mut self.technic_hub {
+            match key.code {
+                KeyCode::Esc => self.technic_hub = None,
+                KeyCode::Char('x' | 'X') => {
+                    if let Some(hub) = technic_hub.selected(&hubs.hubs) {
+                        self.notice = disconnected(&hub.name);
+                        return Action::Disconnect(hub.id);
+                    }
+                }
+                code => technic_hub.press(code, &hubs.hubs),
             }
             return Action::Nothing;
         }
@@ -331,6 +386,10 @@ impl Menu {
             Item::Messages => {
                 inbox.reload();
                 self.messages = Some(Messages::default());
+                Action::Nothing
+            }
+            Item::TechnicHub => {
+                self.technic_hub = Some(TechnicHub::default());
                 Action::Nothing
             }
             Item::Program(program) if session::bytes_of(program).is_err() => {
@@ -372,7 +431,7 @@ impl Menu {
         }
     }
 
-    fn draw(&mut self, frame: &mut Frame, library: &Library, inbox: &Inbox) {
+    fn draw(&mut self, frame: &mut Frame, library: &Library, inbox: &Inbox, hubs: &hub::State) {
         let [header, main, status, help] = Layout::vertical([
             Constraint::Length(4),
             Constraint::Fill(1),
@@ -385,9 +444,10 @@ impl Menu {
         let title = Span::from("ZX Spectrum").bold().white();
         frame.render_widget(title, header.inner(Margin::new(2, 1)));
 
-        let keys = match &mut self.messages {
-            Some(messages) => messages.draw(frame, main, inbox),
-            None => self.draw_programs(frame, main, library, inbox),
+        let keys = match (&mut self.messages, &self.technic_hub) {
+            (Some(messages), _) => messages.draw(frame, main, inbox),
+            (_, Some(technic_hub)) => technic_hub.draw(frame, main, hubs),
+            _ => self.draw_programs(frame, main, library, inbox, hubs.hubs.len()),
         };
 
         let lines = state(library).into_iter().chain([self.notice(library)]).map(Line::from);
@@ -402,18 +462,23 @@ impl Menu {
         area: Rect,
         library: &Library,
         inbox: &Inbox,
+        connected: usize,
     ) -> String {
         let [left, right] = columns(area);
         let items = items(library);
         let index = self.index(&items);
         let mark = FAVORITE.fg(stripes::YELLOW);
         let rows = items.iter().map(|item| {
-            let name = match (item, inbox.unread()) {
-                (Item::New, _) => "Neues Programm".into(),
-                (Item::Messages, 0) => "Nachrichten".into(),
-                (Item::Messages, unread) => Span::styled(format!("Nachrichten ({unread})"), UNREAD),
-                (Item::Program(program), _) => program.name.as_str().into(),
-                (Item::ShutDown, _) => "Ausschalten".into(),
+            let name = match item {
+                Item::New => "Neues Programm".into(),
+                Item::Messages => match inbox.unread() {
+                    0 => "Nachrichten".into(),
+                    unread => Span::styled(format!("Nachrichten ({unread})"), UNREAD),
+                },
+                Item::TechnicHub if connected == 0 => "Technic Hub".into(),
+                Item::TechnicHub => format!("Technic Hub ({connected})").into(),
+                Item::Program(program) => program.name.as_str().into(),
+                Item::ShutDown => "Ausschalten".into(),
             };
             // As wide as the mark, so the names stay aligned.
             let before = if item.is_favorite() { mark.clone() } else { "  ".into() };
@@ -424,6 +489,7 @@ impl Menu {
         let (title, text) = match items[index] {
             Item::New => ("Neues Programm", "Starte mit einem leeren Spectrum.".into()),
             Item::Messages => ("Nachrichten", "Lies, was dir geschrieben wurde.".into()),
+            Item::TechnicHub => ("Technic Hub", "Verbinde deinen Hub von LEGO Technic.".into()),
             Item::Program(program) => (program.name.as_str(), listing(program)),
             Item::ShutDown => ("Ausschalten", "Schalte den Spectrum aus.".into()),
         };
@@ -476,6 +542,7 @@ mod tests {
 
     use super::*;
     use crate::library::Change;
+    use crate::technic_hub::tests::hub;
     use crate::tracker::Program;
 
     fn stored(name: &str, listing: &str) -> StoredProgram {
@@ -506,7 +573,7 @@ mod tests {
     }
 
     fn press(menu: &mut Menu, library: &mut Library, code: KeyCode) -> Action {
-        menu.press(code.into(), library, &mut Inbox::default())
+        menu.press(code.into(), library, &mut Inbox::default(), &hub::State::default())
     }
 
     fn drawn(menu: &mut Menu, library: &Library) -> Buffer {
@@ -515,7 +582,7 @@ mod tests {
 
     fn drawn_with(menu: &mut Menu, library: &Library, inbox: &Inbox) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
-        terminal.draw(|frame| menu.draw(frame, library, inbox)).unwrap();
+        terminal.draw(|frame| menu.draw(frame, library, inbox, &hub::State::default())).unwrap();
         terminal.backend().buffer().clone()
     }
 
@@ -556,6 +623,9 @@ mod tests {
         );
         press(&mut menu, &mut library, KeyCode::Down);
         let shown = [">   Nachrichten", "Lies, was dir geschrieben wurde."];
+        assert_shows(&mut menu, &library, &shown);
+        press(&mut menu, &mut library, KeyCode::Down);
+        let shown = [">   Technic Hub", "Verbinde deinen Hub von LEGO Technic."];
         assert_shows(&mut menu, &library, &shown);
         press(&mut menu, &mut library, KeyCode::Down);
         assert_shows(&mut menu, &library, &[">   summe", " summe ", "10 CLS"]);
@@ -610,6 +680,7 @@ mod tests {
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         let zwei = stored("zwei", "10 CLS\n");
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Play(Some(zwei)));
     }
@@ -619,6 +690,7 @@ mod tests {
         let mut library = Library::default();
         library.answer(Ok(Some(vec![stored("fremd", "print(1)")])));
         let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::Nothing);
@@ -655,6 +727,7 @@ mod tests {
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         library.reload();
         assert_shows(&mut menu, &library, &[">   Neues Programm"]);
         library.answer(Ok(Some(
@@ -669,6 +742,7 @@ mod tests {
         save(&mut library, "zaehlen");
         library.answer(Err(Problem::NoConnection));
         let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         assert_shows(
@@ -692,6 +766,7 @@ mod tests {
         let mut menu = Menu::new();
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Enter);
         assert_eq!(menu.notice(&library), warning(&["zaehlen"]));
         library.answer(Ok(None));
@@ -704,6 +779,7 @@ mod tests {
         save(&mut library, "zaehlen");
         library.answer(Ok(None));
         let mut menu = Menu::new();
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         assert_eq!(press(&mut menu, &mut library, KeyCode::Enter), Action::ShutDown);
@@ -745,7 +821,7 @@ mod tests {
         let mut menu = Menu::new();
         let mut press = |menu: &mut Menu, inbox: &mut Inbox, keys: &[KeyCode]| {
             for key in keys {
-                assert_eq!(menu.press((*key).into(), &mut library, inbox), Action::Nothing);
+                assert_eq!(menu.press((*key).into(), &mut library, inbox, &hub::State::default()), Action::Nothing);
             }
         };
         let two = [("Zahlen raten", "1"), ("Summe", "1+2")];
@@ -780,7 +856,7 @@ mod tests {
         let mut inbox = Inbox::default();
         let d = KeyCode::Char('d');
         let mut press = |menu: &mut Menu, inbox: &mut Inbox, key: KeyCode| {
-            menu.press(key.into(), &mut library, inbox)
+            menu.press(key.into(), &mut library, inbox, &hub::State::default())
         };
         // There is no message among the programs, or before they are loaded.
         assert_eq!(press(&mut menu, &mut inbox, d), Action::Nothing);
@@ -799,6 +875,49 @@ mod tests {
         assert_eq!(inbox.unread(), 2);
         press(&mut menu, &mut inbox, KeyCode::Right);
         assert_eq!(press(&mut menu, &mut inbox, d), printed(1, &inbox));
+    }
+
+    /// Checks what the screen shows with these hubs.
+    fn assert_shows_with(menu: &mut Menu, hubs: &hub::State, texts: &[&str]) {
+        let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
+        let (library, inbox) = (loaded(&["summe"]), Inbox::default());
+        terminal.draw(|frame| menu.draw(frame, &library, &inbox, hubs)).unwrap();
+        let screen = terminal.backend().to_string();
+        for text in texts {
+            assert!(screen.contains(text), "{text} is not in\n{screen}");
+        }
+    }
+
+    #[test]
+    fn connects_and_disconnects_hubs() {
+        let mut library = loaded(&["summe"]);
+        let mut menu = Menu::new();
+        let mut press = |menu: &mut Menu, hubs: &hub::State, key: KeyCode| {
+            menu.press(key.into(), &mut library, &mut Inbox::default(), hubs)
+        };
+        let none = hub::State { bluetooth_works: true, hubs: Vec::new() };
+        let both = hub::State { hubs: vec![hub(1, "Kran"), hub(2, "Bagger")], ..none.clone() };
+        press(&mut menu, &none, KeyCode::Down);
+        press(&mut menu, &none, KeyCode::Down);
+        press(&mut menu, &none, KeyCode::Enter);
+        assert!(menu.technic_hub.is_some());
+        assert_eq!(press(&mut menu, &none, KeyCode::Char('x')), Action::Nothing);
+        assert_shows_with(&mut menu, &none, &["Drück auf den grünen Knopf am Hub."]);
+
+        menu.hear([hub::News::Connected("Bagger".into())].into_iter().map(tell_of_hub));
+        assert_shows_with(&mut menu, &both, &["┌ Kran ─", "┌ Bagger ─", "Bagger ist verbunden!"]);
+        press(&mut menu, &both, KeyCode::Right);
+        let bagger = Action::Disconnect(both.hubs[1].id);
+        assert_eq!(press(&mut menu, &both, KeyCode::Char('x')), bagger);
+        assert_shows_with(&mut menu, &both, &["Bagger ist getrennt, bis du ihn"]);
+
+        // They stay connected outside the page.
+        press(&mut menu, &both, KeyCode::Esc);
+        assert!(menu.technic_hub.is_none());
+        assert_shows_with(&mut menu, &both, &[">   Technic Hub (2) "]);
+        assert_shows_with(&mut menu, &none, &[">   Technic Hub  "]);
+        menu.hear([hub::News::Lost("Kran".into())].into_iter().map(tell_of_hub));
+        assert_shows_with(&mut menu, &none, &["Kran ist nicht mehr verbunden."]);
     }
 
     #[test]
@@ -829,6 +948,7 @@ mod tests {
 
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
+        press(&mut menu, &mut library, KeyCode::Down);
         let failed = "Das hat nicht geklappt. Es gibt keine Verbindung.";
         let mut before = ">   zaehlen";
         for (answer, row, notice) in [
@@ -840,7 +960,7 @@ mod tests {
             press(&mut menu, &mut library, KeyCode::Char('t'));
             assert_shows(&mut menu, &library, &[before, "Einen Moment ..."]);
             library.answer(answer);
-            menu.hear(library.take_news());
+            menu.hear(library.take_news().into_iter().map(tell));
             assert_shows(&mut menu, &library, &[row, notice]);
             before = row;
         }
@@ -858,6 +978,7 @@ mod tests {
             &[
                 "│>   Neues Programm ",
                 "│    Nachrichten ",
+                "│    Technic Hub ",
                 "│  ♦ ratespiel ",
                 "│    summe ",
                 "│    Ausschalten ",
@@ -866,6 +987,7 @@ mod tests {
         );
         assert_eq!(mark_colours(&mut menu, &library), [(stripes::YELLOW, Color::Reset)]);
 
+        press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         press(&mut menu, &mut library, KeyCode::Down);
         assert_shows(
@@ -902,6 +1024,8 @@ mod tests {
             warning(&many.unsaved()),
             not_stored(name),
             tell(News::Refused(name.into())),
+            // As long as LEGO allows the name of a hub to be.
+            disconnected("Technic Hub 12"),
             tell(mark(true)),
             tell(mark(false)),
             tell(News::NotMarked(Problem::NoConnection)),
