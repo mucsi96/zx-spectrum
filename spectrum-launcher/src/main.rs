@@ -2,6 +2,7 @@
 
 mod background;
 mod basic;
+mod hub;
 mod inbox;
 mod library;
 mod markdown;
@@ -13,6 +14,7 @@ mod session;
 mod settings;
 mod stripes;
 mod tape;
+mod technic_hub;
 mod tracker;
 
 use std::path::Path;

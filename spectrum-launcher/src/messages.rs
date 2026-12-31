@@ -10,14 +10,11 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 use crate::background::Remote;
 use crate::inbox::Inbox;
 use crate::markdown::{self, in_console_font};
-use crate::menu;
-use crate::stripes;
+use crate::menu::{self, ACTIVE};
 use crate::tracker::{Message, Problem};
 
 /// Longer lines are hard to read, and the screen has room for far more.
 const LONGEST_LINE: u16 = 80;
-/// The border of the box that the arrow keys act on.
-const ACTIVE: Style = Style::new().fg(stripes::YELLOW);
 
 /// What he sees of the messages in the inbox.
 #[derive(Default)]
@@ -156,6 +153,7 @@ mod tests {
     use ratatui::style::{Color, Modifier};
 
     use super::*;
+    use crate::stripes;
 
     const LIST_KEYS: &str = "Hoch/Runter: wählen  Rechts: lesen  D: drucken  Esc: zurück";
     const TEXT_KEYS: &str =

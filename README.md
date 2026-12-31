@@ -232,6 +232,14 @@ he reads then is sent once the connection is back, and is unread again if the Sp
 and pressing D again doesn't print it twice. When the menu says *Unterwegs zum Drucker*, CUPS has the page and waits if
 the printer is off. HTML and pictures are treated as on the screen, so printing loads nothing from outside.
 
+**Technic Hub** connects LEGO Technic hubs (88012), once
+[Bluetooth is on](#turning-bluetooth-on-again). While it is open, he presses the green button on a hub, and it is
+connected without a code. The menu shows its battery level and what is plugged into ports A to D. **X** (*trennen*)
+disconnects a hub; with several, Left and Right choose which one. A hub stays connected when he goes back to the menu or
+into Fuse, and the menu shows how many are, as in **Technic Hub (1)**. While the page is closed, no new hub is connected,
+so he can use it with the LEGO app. A hub he disconnected is connected again only after it was off for at least
+10 seconds, while the page is open.
+
 **The Spectrum needs a connection.** Without one, the menu says so and can't open programs, and tries again every
 5 seconds. What he saves then waits in memory and is stored once the connection is back, but **it is lost if the
 Spectrum is switched off before**. The menu says what is not saved yet, and asks before switching off. A
@@ -245,7 +253,7 @@ Set it up on the Pi, as the kiosk user. Programs are only stored, and screenshot
 was built with [`fuse-savehook.patch`](fuse-savehook.patch) (see below).
 
 ```bash
-sudo apt install git cargo    # brings gcc, which the build needs too
+sudo apt install git cargo libdbus-1-dev    # cargo brings gcc, which the build needs too
 git clone https://github.com/mucsi96/zx-spectrum.git ~/zx-spectrum
 cd ~/zx-spectrum/spectrum-launcher
 cargo build --release
@@ -315,7 +323,7 @@ doesn't slow down the boot.
 
 #### Turning Bluetooth on again
 
-The menu will need Bluetooth for LEGO Technic hubs. Earlier versions of `speccy-boot-trim.sh` switched it off, and running
+The menu needs Bluetooth for LEGO Technic hubs. Earlier versions of `speccy-boot-trim.sh` switched it off, and running
 the current one doesn't undo that. To see whether yours is off:
 
 ```bash
