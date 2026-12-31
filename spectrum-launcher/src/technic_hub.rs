@@ -7,10 +7,16 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use crate::hub::{Hub, Id, Part, Port, State, TOP_SPEED};
+use crate::hub::{Hub, Id, MAX_HUBS, Part, Port, State, TOP_SPEED};
 use crate::markdown::in_console_font;
 use crate::menu::ACTIVE;
 use crate::stripes;
+
+/// As wide as the longest part with its speed, so three fit side by side.
+const BOX_WIDTH: u16 = 26;
+/// The four ports and the border.
+const BOX_HEIGHT: u16 = 6;
+const BOXES_PER_ROW: usize = 3;
 
 /// What he sees of the hubs.
 #[derive(Default)]
@@ -74,11 +80,11 @@ impl TechnicHub {
             .unwrap_or(0)
     }
 
-    /// Draws the hubs side by side. Returns what the keys do.
+    /// Draws the hubs in rows. Returns what the keys do.
     pub fn draw(&self, frame: &mut Frame, area: Rect, state: &State) -> String {
         let block = Block::bordered().title(" Technic Hub ");
         let [top, below] =
-            Layout::vertical([Constraint::Length(3), Constraint::Length(7)]).areas(block.inner(area));
+            Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(block.inner(area));
         frame.render_widget(block, area);
         let what_to_do = match state {
             State { bluetooth_works: false, .. } => {
@@ -87,6 +93,7 @@ impl TechnicHub {
             State { hubs, .. } if hubs.is_empty() => {
                 "Drück auf den grünen Knopf am Hub. Dann verbinde ich ihn."
             }
+            State { hubs, .. } if hubs.len() >= MAX_HUBS => "Mehr als fünf Hubs gehen nicht.",
             _ => "Hast du noch einen Hub? Drück auf seinen grünen Knopf.",
         };
         let can_drive = state.hubs.iter().any(|hub| hub.ports.iter().any(Option::is_some));
@@ -96,14 +103,20 @@ impl TechnicHub {
 
         let places = places(&state.hubs);
         let selected = self.selected(&places);
-        let boxes = Layout::horizontal(state.hubs.iter().map(|_| Constraint::Max(40))).split(below);
-        for (hub, area) in state.hubs.iter().zip(boxes.iter()) {
+        let rows = Layout::vertical([Constraint::Length(BOX_HEIGHT); MAX_HUBS.div_ceil(BOXES_PER_ROW)])
+            .split(below);
+        let boxes = rows.iter().flat_map(|row| {
+            Layout::horizontal([Constraint::Length(BOX_WIDTH); BOXES_PER_ROW])
+                .areas::<BOXES_PER_ROW>(*row)
+        });
+        for (hub, area) in state.hubs.iter().zip(boxes) {
             let selected = selected.filter(|place| place.hub == hub.id);
             let block = Block::bordered()
                 .title(format!(" {} ", in_console_font(&hub.name)))
+                .title_bottom(format!(" {} ", battery(hub)))
                 .border_style(if selected.is_some() { ACTIVE } else { Style::new() });
             let ports = describe(hub, selected.and_then(|place| place.port));
-            frame.render_widget(Paragraph::new(ports).block(block), *area);
+            frame.render_widget(Paragraph::new(ports).block(block), area);
         }
         [
             (places.len() > 1, "Links/Rechts: wählen"),
@@ -132,11 +145,14 @@ fn places(hubs: &[Hub]) -> Vec<Place> {
         .collect()
 }
 
-fn describe(hub: &Hub, selected: Option<usize>) -> Text<'static> {
-    let battery = match hub.battery {
+fn battery(hub: &Hub) -> String {
+    match hub.battery {
         Some(percent) => format!("Batterie: {percent} %"),
         None => "Batterie: ...".into(),
-    };
+    }
+}
+
+fn describe(hub: &Hub, selected: Option<usize>) -> Text<'static> {
     let ports = ('A'..).zip(hub.ports).enumerate().map(|(index, (letter, port))| match port {
         Some(port) if selected == Some(index) => {
             let text = format!("{letter} {}{}", name(port.part), speed(port));
@@ -149,7 +165,7 @@ fn describe(hub: &Hub, selected: Option<usize>) -> Text<'static> {
         ]),
         None => Line::from(vec![format!("{letter} ").into(), "leer".fg(Color::Gray)]),
     });
-    [Line::from(battery)].into_iter().chain(ports).collect()
+    ports.collect()
 }
 
 /// Which way and how fast it runs, if it does. The arrow is the key for that way.

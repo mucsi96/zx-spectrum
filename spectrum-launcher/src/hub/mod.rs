@@ -33,6 +33,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Bluetooth pauses for about 5 seconds again and again.
 const OFF_AFTER: Duration = Duration::from_secs(10);
 
+/// As many as the menu has room for.
+pub const MAX_HUBS: usize = 5;
+
 /// How many speeds a port has in each direction. The last one is full power.
 pub const TOP_SPEED: i8 = 6;
 
@@ -279,7 +282,10 @@ impl Worker {
         // Bluetooth keeps them connected when the menu is started again.
         for id in adapter.device_addresses().await? {
             let device = adapter.device(id)?;
-            if device.is_connected().await.unwrap_or(false) && is_technic_hub(&device).await {
+            if connections.have_room()
+                && device.is_connected().await.unwrap_or(false)
+                && is_technic_hub(&device).await
+            {
                 self.connect(&mut connections, device);
             }
         }
@@ -303,6 +309,9 @@ impl Worker {
                             && is_heard(&device).await
                             && is_technic_hub(&device).await
                             && !disconnected.is_still_on(id, Instant::now())
+                            // Last, so what is heard counts for the line before
+                            // even without room.
+                            && connections.have_room()
                         {
                             self.connect(&mut connections, device);
                         }
@@ -378,6 +387,12 @@ struct Connections {
     ids: HashSet<Id>,
     /// Each returns its hub when the connection has ended.
     tasks: JoinSet<Id>,
+}
+
+impl Connections {
+    fn have_room(&self) -> bool {
+        self.ids.len() < MAX_HUBS
+    }
 }
 
 struct Connection {
@@ -564,6 +579,19 @@ mod tests {
             assert_eq!(power(speed), percent, "{speed}");
             assert_eq!(power(-speed), -percent, "-{speed}");
         }
+    }
+
+    #[test]
+    fn connects_at_most_five_hubs() {
+        let mut connections = Connections::default();
+        for number in 1..=5 {
+            assert!(connections.have_room(), "{number}");
+            connections.ids.insert(Id::new([number; 6]));
+        }
+        assert!(!connections.have_room());
+        // One of them goes.
+        connections.ids.remove(&Id::new([2; 6]));
+        assert!(connections.have_room());
     }
 
     #[test]

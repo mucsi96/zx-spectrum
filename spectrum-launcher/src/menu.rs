@@ -902,12 +902,16 @@ mod tests {
         assert_eq!(press(&mut menu, &mut inbox, d), printed(1, &inbox));
     }
 
-    /// Checks what the screen shows with these hubs.
-    fn assert_shows_with(menu: &mut Menu, hubs: &hub::State, texts: &[&str]) {
+    /// The whole screen with these hubs.
+    fn screen_with(menu: &mut Menu, hubs: &hub::State) -> String {
         let mut terminal = Terminal::new(TestBackend::new(80, 25)).unwrap();
         let (library, inbox) = (loaded(&["summe"]), Inbox::default());
         terminal.draw(|frame| menu.draw(frame, &library, &inbox, hubs)).unwrap();
-        let screen = terminal.backend().to_string();
+        terminal.backend().to_string()
+    }
+
+    fn assert_shows_with(menu: &mut Menu, hubs: &hub::State, texts: &[&str]) {
+        let screen = screen_with(menu, hubs);
         for text in texts {
             assert!(screen.contains(text), "{text} is not in\n{screen}");
         }
@@ -943,6 +947,39 @@ mod tests {
         assert_shows_with(&mut menu, &none, &[">   Technic Hub  "]);
         menu.hear([hub::News::Lost("Kran".into())].into_iter().map(tell_of_hub));
         assert_shows_with(&mut menu, &none, &["Kran ist nicht mehr verbunden."]);
+    }
+
+    #[test]
+    fn shows_up_to_five_hubs_in_two_rows() {
+        let mut menu = Menu { technic_hub: Some(TechnicHub::default()), ..Menu::new() };
+        // The longest names of parts, and the fullest battery.
+        let longest = port(Part::ExtraLargeMotor, -6);
+        let hubs: Vec<_> = (1..=5)
+            .map(|number| hub::Hub {
+                battery: Some(100),
+                ports: [longest; 4],
+                ..hub(number, &format!("Technic Hub {number}"))
+            })
+            .collect();
+        let another = "Hast du noch einen Hub? Drück auf seinen grünen Knopf.";
+        let full = "Mehr als fünf Hubs gehen nicht.";
+        for (rows, text) in
+            [(&[1][..], another), (&[3], another), (&[3, 1], another), (&[3, 2], full)]
+        {
+            let count = rows.iter().sum();
+            let state = hub::State { bluetooth_works: true, hubs: hubs[..count].to_vec() };
+            let screen = screen_with(&mut menu, &state);
+            let in_rows = |text: &str| -> Vec<usize> {
+                screen.lines().map(|line| line.matches(text).count()).filter(|n| *n > 0).collect()
+            };
+            assert_eq!(in_rows("┌ Technic Hub "), [&[1], rows].concat(), "{screen}");
+            for port in ["A", "B", "C", "D"] {
+                assert_eq!(in_rows(&format!("│{port} sehr großer Motor ↓6/6│")), rows, "{screen}");
+            }
+            assert_eq!(in_rows("└ Batterie: 100 % ─"), rows, "{screen}");
+            assert_eq!(in_rows(text), [1], "{screen}");
+            assert_eq!(in_rows("Die Leertaste stoppt alles."), [1], "{screen}");
+        }
     }
 
     #[test]
