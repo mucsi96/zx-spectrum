@@ -234,8 +234,13 @@ the printer is off. HTML and pictures are treated as on the screen, so printing 
 
 **Technic Hub** connects LEGO Technic hubs (88012), once
 [Bluetooth is on](#turning-bluetooth-on-again). While it is open, he presses the green button on a hub, and it is
-connected without a code. The menu shows its battery level and what is plugged into ports A to D. **X** (*trennen*)
-disconnects a hub; with several, Left and Right choose which one. A hub stays connected when he goes back to the menu or
+connected without a code. The menu shows its battery level and what is plugged into ports A to D.
+
+Left and Right choose a port with something plugged in, also on the next hub. Up and Down change its speed by one of six
+steps, up to full power in either direction; `↑3/6` is step 3 of 6 in the direction of Up. Against the running direction,
+a motor gets slower and stops before it turns the other way. **Space stops everything**, and so does leaving the page.
+
+**X** (*trennen*) disconnects the hub of the chosen port. A hub stays connected when he goes back to the menu or
 into Fuse, and the menu shows how many are, as in **Technic Hub (1)**. While the page is closed, no new hub is connected,
 so he can use it with the LEGO app. A hub he disconnected is connected again only after it was off for at least
 10 seconds, while the page is open.
